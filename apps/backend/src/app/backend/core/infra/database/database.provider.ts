@@ -40,73 +40,8 @@ export const databaseProviders = [
           DelegationPlanEntity,
           AppSettingEntity,
         ]);
-        await sequelize.sync();
-        // sqlite sync() doesn't add new columns to existing tables; add missing columns
-        try {
-          const [cols]: any = await sequelize.query("PRAGMA table_info(tasks_queue);");
-          const names = new Set((cols || []).map((c: any) => c.name));
-          const adds: Array<[string, string]> = [
-            ['task_flow', "ALTER TABLE tasks_queue ADD COLUMN task_flow VARCHAR(255) DEFAULT 'direct';"],
-            ['depth', "ALTER TABLE tasks_queue ADD COLUMN depth INTEGER DEFAULT 0;"],
-            ['depth_path', "ALTER TABLE tasks_queue ADD COLUMN depth_path VARCHAR(255);"],
-            ['parent_task_callback', "ALTER TABLE tasks_queue ADD COLUMN parent_task_callback BOOLEAN DEFAULT 0;"],
-            ['callback_context', "ALTER TABLE tasks_queue ADD COLUMN callback_context TEXT;"],
-            ['callback_final', "ALTER TABLE tasks_queue ADD COLUMN callback_final BOOLEAN;"],
-            ['plan_ref', "ALTER TABLE tasks_queue ADD COLUMN plan_ref INTEGER;"],
-            ['origin_request_event_id', "ALTER TABLE tasks_queue ADD COLUMN origin_request_event_id INTEGER;"],
-          ];
-          for (const [name, sql] of adds) {
-            if (!names.has(name)) {
-              await sequelize.query(sql);
-              console.log(`[DB] added tasks_queue.${name}`);
-            }
-          }
-        } catch (e) { console.warn('[DB] tasks_queue migrate:', (e as any)?.message || e); }
-        try {
-          const [acols]: any = await sequelize.query("PRAGMA table_info(agents);");
-          const anames = new Set((acols || []).map((c: any) => c.name));
-          if (!anames.has('inject_context')) {
-            await sequelize.query("ALTER TABLE agents ADD COLUMN inject_context BOOLEAN NOT NULL DEFAULT 1;");
-            console.log('[DB] added agents.inject_context');
-          }
-          if (!anames.has('thinking_level')) {
-            await sequelize.query("ALTER TABLE agents ADD COLUMN thinking_level VARCHAR(16) DEFAULT 'low';");
-            console.log('[DB] added agents.thinking_level');
-          }
-          if (!anames.has('memory_enabled')) {
-            await sequelize.query("ALTER TABLE agents ADD COLUMN memory_enabled BOOLEAN;");
-            console.log('[DB] added agents.memory_enabled');
-          }
-          if (!anames.has('usage_reset_at')) {
-            await sequelize.query("ALTER TABLE agents ADD COLUMN usage_reset_at DATETIME;");
-            console.log('[DB] added agents.usage_reset_at');
-          }
-        } catch (e) { console.warn('[DB] agents migrate:', (e as any)?.message || e); }
-        try {
-          const [wcols]: any = await sequelize.query("PRAGMA table_info(workspaces);");
-          const wnames = new Set((wcols || []).map((c: any) => c.name));
-          if (!wnames.has('workspace_prompt')) {
-            await sequelize.query("ALTER TABLE workspaces ADD COLUMN workspace_prompt TEXT;");
-            console.log('[DB] added workspaces.workspace_prompt');
-          }
-          if (!wnames.has('role_bindings')) {
-            await sequelize.query("ALTER TABLE workspaces ADD COLUMN role_bindings TEXT;");
-            console.log('[DB] added workspaces.role_bindings');
-          }
-          if (!wnames.has('memory_enabled')) {
-            await sequelize.query("ALTER TABLE workspaces ADD COLUMN memory_enabled BOOLEAN;");
-            console.log('[DB] added workspaces.memory_enabled');
-          }
-        } catch (e) { console.warn('[DB] workspaces migrate:', (e as any)?.message || e); }
-        try {
-          const [ecols]: any = await sequelize.query("PRAGMA table_info(agent_chat_events);");
-          const enames = new Set((ecols || []).map((c: any) => c.name));
-          if (!enames.has('request_id')) {
-            await sequelize.query("ALTER TABLE agent_chat_events ADD COLUMN request_id INTEGER;");
-            console.log('[DB] added agent_chat_events.request_id (self-ref)');
-          }
-        } catch (e) { console.warn('[DB] agent_chat_events migrate:', (e as any)?.message || e); }
-        console.log('Database synchronized (alter).');
+        await sequelize.sync({ alter: true });
+        console.log('Database synchronized.');
 
         // Seed/refresh immutable default system prompt (global) from catalog files
         try {

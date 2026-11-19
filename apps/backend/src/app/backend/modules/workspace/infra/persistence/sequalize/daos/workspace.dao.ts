@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { WorkspaceEntity } from '../entities/workspace.schema.js';
+import { WorkspaceMapper } from '../mappers/workspace.mapper.js';
 import { IWorkspace } from '../../../../domain/models/workspace.interface.js';
 
 @Injectable()
@@ -8,10 +9,12 @@ export class WorkspaceDao {
 
   async create(workspace: IWorkspace): Promise<WorkspaceEntity> {
     const id = (workspace as any).id || (typeof crypto !== 'undefined' && (crypto as any).randomUUID ? (crypto as any).randomUUID() : `ws-${Date.now()}-${Math.random().toString(36).slice(2,8)}`);
-    return this.model.create({ ...(workspace as any), id } as any);
+    const persistence = WorkspaceMapper.toPersistence({ ...workspace, id } as any);
+    return this.model.create(persistence as any);
   }
   async update(id: string, workspace: IWorkspace): Promise<[number]> {
-    return this.model.update(workspace as any, { where: { id } });
+    const persistence = WorkspaceMapper.toPersistence(workspace);
+    return this.model.update(persistence as any, { where: { id } });
   }
   async findAll(): Promise<WorkspaceEntity[]> {
     return this.model.findAll({ order: [['created_at', 'DESC']] });

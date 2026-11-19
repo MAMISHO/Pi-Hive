@@ -43,6 +43,8 @@
             <span class="flow" [class.out]="n.isReturn" [style.color]="n.color">{{ n.isReturn ? '↩' : '↳' }}</span>
             <span class="task-id">#{{ n.id }}</span>
             <span class="depth">d{{ n.depth }}</span>
+            <span class="depth" *ngIf="n.sequence_no" style="color:var(--accent-blue)">#seq:{{ n.sequence_no }}</span>
+            <span class="depth" *ngIf="n.evidence_json" style="color:var(--accent-green)">✓evidencia</span>
             <span class="ftag" *ngIf="n.isProgress">progress</span>
             <span class="ftag final" *ngIf="n.isFinal">final</span>
             <p-tag [value]="n.status" [severity]="severity(n.status)"></p-tag>

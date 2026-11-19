@@ -255,7 +255,7 @@ import { effortFull, effortShort, normalizeEffort } from '../../core/utils/think
     .markdown-body pre.mermaid-diagram code { color: #cfe7ff; }
     .markdown-body .mermaid-block .mermaid-label { font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: var(--text-muted); margin: 0 0 4px 2px; font-family: var(--font-mono); }
     .markdown-body .mermaid-fallback-note { font-size: 11px; color: var(--text-muted); margin: 4px 0 0 2px; }
-    .markdown-body blockquote { border-left: 3px solid rgba(88,166,255,0.5); margin-left: 0; padding: 2px 0 2px 12px; color: var(--text-secondary); background: rgba(88,166,255,0.04); border-radius: 0 6px 6px 0; }
+    .markdown-body blockquote { border: 1px solid var(--border-color); border-left-color: rgba(88,166,255,0.4); margin-left: 0; padding: 6px 12px; color: var(--text-secondary); background: rgba(88,166,255,0.03); border-radius: 6px; }
     .markdown-body table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; border: 1px solid var(--border-color); border-radius: 8px; overflow: hidden; }
     .markdown-body th, .markdown-body td { border-bottom: 1px solid var(--border-color); border-right: 1px solid var(--border-color); padding: 8px 10px; text-align: left; vertical-align: top; }
     .markdown-body th:last-child, .markdown-body td:last-child { border-right: 0; }

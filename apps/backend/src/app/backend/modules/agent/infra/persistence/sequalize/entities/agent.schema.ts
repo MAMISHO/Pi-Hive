@@ -43,6 +43,36 @@ export class AgentEntity extends Model<IAgent> {
   @Column({ type: DataType.BOOLEAN, allowNull: false, defaultValue: true })
   inject_context: boolean;
 
+  @Column({ type: DataType.STRING, allowNull: true, defaultValue: 'STANDARD' })
+  coordination_profile: string | null;
+
+  @Column({ type: DataType.STRING, allowNull: true, defaultValue: 'full' })
+  context_mode: string | null;
+
+  @Column({ type: DataType.TEXT, allowNull: true })
+  allowed_tools: string | null;
+
+  @Column({ type: DataType.BOOLEAN, allowNull: false, defaultValue: false })
+  is_ephemeral: boolean;
+
+  @Column({ type: DataType.STRING, allowNull: true })
+  parent_agent_id: string | null;
+
+  @Column({ type: DataType.DATE, allowNull: true })
+  ephemeral_ttl_at: Date | null;
+
+  @Column({ type: DataType.STRING, allowNull: true })
+  system_prompt_hash: string | null;
+
+  @Column({ type: DataType.INTEGER, allowNull: true })
+  session_root_task_id: number | null;
+
+  @Column({ type: DataType.INTEGER, allowNull: false, defaultValue: 0 })
+  session_turn_count: number;
+
+  @Column({ type: DataType.STRING, allowNull: false, defaultValue: 'reuse_in_chain' })
+  session_policy: string;
+
   @Column({ type: DataType.STRING, allowNull: true, defaultValue: 'low' })
   thinking_level: string | null;
 

@@ -612,6 +612,11 @@ export class AgentRunnerService implements OnModuleInit {
             }
           }
           const delegatedPayload = `[DELEGATION | from=${agent.nickname}(${agent.role}, id=${agent.id}) | to=${target.nickname}(${target.role}) | task->new | ${reqTag} | ${rootTag} | parent=#${currentTaskId} | depth=${nextDepthCapped} | branch=${nextBranch} | chain_origin=${originTag}]\n${instructionForTarget}${planSlice}`;
+          const currentP2pRound = Number((task as any).p2p_round || 0);
+          const nextP2pRound = (target.id === (task as any).sender_agent_id) ? currentP2pRound + 1 : currentP2pRound;
+          const rootTaskIdVal = originCtx?.rootTaskId ? Number(originCtx.rootTaskId) : Number(task.id);
+          const nextSeq = Number((task as any).sequence_no || 0) + 1;
+
           const newTask = await taskQueueRepository.add({
             sender_agent_id: senderAgentId,
             receiver_agent_id: target.id,
@@ -625,6 +630,10 @@ export class AgentRunnerService implements OnModuleInit {
             parent_task_callback: false,
             callback_context: task.payload, // original instruction so the delegator can resume
             plan_ref: effectivePlanRef,
+            root_task_id: rootTaskIdVal,
+            plan_node_id: plannedNodeForDelegation?.id || null,
+            sequence_no: nextSeq,
+            p2p_round: nextP2pRound,
             origin_request_event_id: currentRequestEventId,
             created_at: new Date(),
           } as any);
@@ -751,13 +760,26 @@ export class AgentRunnerService implements OnModuleInit {
       const isDelegationResult = (task as any).task_flow === 'delegation_result';
       const isDelegationProgress = (task as any).task_flow === 'delegation_progress';
       const isDelegationCallback = isDelegationResult || isDelegationProgress;
+      const sessionPolicy = (agent as any).session_policy || 'reuse_in_chain';
       let isResumed = false;
       let sessionManager: any;
-      if (!isDelegationCallback && agent.current_session_id && fs.existsSync(agent.current_session_id)) {
-        sessionManager = SessionManager.open(agent.current_session_id);
-        isResumed = true;
-        console.log(`[AgentRunner] resuming session ${agent.current_session_id}`);
-      } else {
+
+      const canReuseSession = agent.current_session_id && fs.existsSync(agent.current_session_id) && (
+        sessionPolicy === 'persistent' ||
+        (sessionPolicy === 'reuse_in_chain' && (!agent.session_root_task_id || agent.session_root_task_id === (task as any).root_task_id || !isDelegationCallback))
+      );
+
+      if (canReuseSession) {
+        try {
+          sessionManager = SessionManager.open(agent.current_session_id!);
+          isResumed = true;
+          console.log(`[AgentRunner] resuming session ${agent.current_session_id}`);
+        } catch (e) {
+          console.warn(`[AgentRunner] open session failed, creating new one`, e);
+        }
+      }
+
+      if (!sessionManager) {
         const sessionDir = path.join(process.cwd(), 'data', 'sessions', workspaceId, agent.id);
         if (!fs.existsSync(sessionDir)) fs.mkdirSync(sessionDir, { recursive: true });
         sessionManager = SessionManager.create(cwd, sessionDir);
@@ -846,14 +868,14 @@ export class AgentRunnerService implements OnModuleInit {
           eventData: { effective: memoryState.effective, reason: memoryState.reason, globalEnabled: memoryState.globalEnabled, configured: memoryState.configured, available: memoryState.available, workspaceEnabled: memoryState.workspaceEnabled, agentEnabled: memoryState.agentEnabled } }).catch(() => {});
       }
       const memoryToolNamesSeed = memoryEffective
-        ? ['mcp__nexo_palace__memory_query','mcp__nexo_palace__memory_trace','mcp__nexo_palace__memory_status','mcp__nexo_palace__memory_path','mcp__nexo_palace__memory_map','mcp__nexo_palace__memory_drift','mcp__nexo_palace__memory_record_decision']
+        ? ['mcp__nexo_palace__memory_query','mcp__nexo_palace__memory_trace','mcp__nexo_palace__memory_path','mcp__nexo_palace__memory_status']
         : [];
       let memoryToolNames = [...memoryToolNamesSeed];
       let systemPrompt = await this.promptBuilder.buildSystem({ agent, team: availableAgents, memoryEffective, memoryToolNames });
       let systemPromptHash = createHash('sha1').update(String(systemPrompt || '')).digest('hex');
       const hasInjectedContext = !!String(systemPrompt || '').trim();
-      // Skip reapplying/persisting an unchanged system prompt on resumed sessions (Pi session already has context).
-      const systemChanged = this.systemPromptHashByAgent.get(agent.id) !== systemPromptHash;
+      const storedHash = (agent as any).system_prompt_hash || this.systemPromptHashByAgent.get(agent.id);
+      const systemChanged = storedHash !== systemPromptHash;
       // Abrupt-stop resume with a plain "continue/continúa/..." nudge: ultra-minimal turn, no extra agent orders.
       const continueIntent = isResumed && !isDelegationCallback && !!this.systemPromptInjected.has(agent.id) && !systemChanged
         && typeof (this.promptBuilder as any).isContinuationIntent === 'function'
@@ -949,7 +971,7 @@ export class AgentRunnerService implements OnModuleInit {
       console.log(`[AgentRunner] prompt built (sys=${systemPrompt.length}, task=${promptText.length}), creating AgentSession model=${resolved.raw}...`);
       // Expose all Pi tools (built-in + custom + configured MCP/extensions) to every agent/session.
       const planningAllowed = canPlanDelegation({ flow: flowForTools, planState: activePlan?.state, explicitlyAddressedRecipient: !!explicitChiefRecipient });
-      const sessionTools = allowedToolsForTaskFlow(flowForTools, agent.role, planningAllowed, terminalWorkerResult);
+      const sessionTools = allowedToolsForTaskFlow(flowForTools, agent.role, planningAllowed, terminalWorkerResult, agent as any);
       const customTools = [delegateTaskTool, planDelegationTool];
       this.trace.record({ runId, agentId: agent.id, eventType: 'session_tools_configured', taskId: task.id, workspaceId,
         eventData: { taskFlow: flowForTools, role: agent.role, tools: sessionTools, customTools: customTools.map((tool: any) => tool.name), planningAllowed, activePlanState: activePlan?.state ?? null, terminalWorkerResult, memoryEffective } }).catch(() => {});
@@ -1426,6 +1448,20 @@ export class AgentRunnerService implements OnModuleInit {
         await this.agentMemoryRepository.add({ agent_id: agent.id, session_id: String(sessionFile || ''), compacted_summary: summaryText, created_at: new Date() } as any);
         await this.saveChatEvent(workspaceId, agent.id, task, 'OUTBOUND', 'response', responseText, groupId, { currentRequestEventId }).catch(() => {});
         agent.current_session_id = sessionFile ? String(sessionFile) : agent.current_session_id;
+        (agent as any).system_prompt_hash = systemPromptHash;
+        (agent as any).session_root_task_id = originCtx?.rootTaskId ? Number(originCtx.rootTaskId) : Number(task.id);
+        (agent as any).session_turn_count = Number((agent as any).session_turn_count || 0) + 1;
+        await this.agentRepository.update(agent).catch(() => {});
+
+        // Save execution usage directly in task
+        (task as any).usage_json = JSON.stringify({
+          outcome,
+          provider: resolved.provider,
+          modelId: resolved.modelId,
+          tokens: runUsageTotals,
+          durationMs,
+        });
+
         task.status = 'COMPLETED' as any;
         (task as any).response = responseText;
         await this.taskQueueRepository.update(task);
@@ -1510,10 +1546,25 @@ export class AgentRunnerService implements OnModuleInit {
                 const key = `${workspaceId}|${targetSender}|${origin?.id ?? task.id}|delegation_result|1`;
                 if (shouldEnqueueCallback(key)) {
                   const cbPlanRef = await resolvePlanRefForCallback(origin || task);
+                  let finalResponseText = responseText;
+                  let evidenceMeta: any = null;
+                  if (responseText.length > 1000) {
+                    try {
+                      const evidenceDir = path.join(cwd, '.pi-hive', 'evidence');
+                      if (!fs.existsSync(evidenceDir)) fs.mkdirSync(evidenceDir, { recursive: true });
+                      const evPath = path.join(evidenceDir, `task-${task.id}.md`);
+                      fs.writeFileSync(evPath, responseText, 'utf8');
+                      const sha = createHash('sha256').update(responseText).digest('hex');
+                      evidenceMeta = { path: evPath, sha256: sha, bytes: responseText.length };
+                      const summarySlice = responseText.slice(0, 300).replace(/\s+/g, ' ').trim();
+                      finalResponseText = `${summarySlice}...\n[EVIDENCIA COMPLETA: ${evPath} (sha256=${sha.slice(0, 12)}...)]`;
+                    } catch {}
+                  }
+
                   await this.taskQueueRepository.add({
                     sender_agent_id: agent.id,
                     receiver_agent_id: targetSender,
-                    payload: `[DELEGATION RESULT from ${agent.nickname} | state=FINAL | task=#${task.id} | request=#${origin?.id ?? task.id} | origin=#${origin?.id ?? task.id} | parent=#${(task as any).parent_task_id ?? '-'} | depth=${originDepth} | branch=${originPath}/result]\n${responseText}`,
+                    payload: `[DELEGATION RESULT from ${agent.nickname} | state=FINAL | task=#${task.id} | request=#${origin?.id ?? task.id} | origin=#${origin?.id ?? task.id} | parent=#${(task as any).parent_task_id ?? '-'} | depth=${originDepth} | branch=${originPath}/result]\n${finalResponseText}`,
                     status: 'PENDING' as any,
                     parent_task_id: task.id,
                     workspace_id: workspaceId,
@@ -1524,6 +1575,9 @@ export class AgentRunnerService implements OnModuleInit {
                     callback_final: true,
                     callback_context: selectCallbackInstruction(origin, task),
                     plan_ref: cbPlanRef,
+                    root_task_id: Number(origin?.id ?? task.id),
+                    sequence_no: Number((task as any).sequence_no || 0) + 1,
+                    evidence_json: evidenceMeta ? JSON.stringify(evidenceMeta) : null,
                     origin_request_event_id: currentRequestEventId,
                     created_at: new Date(),
                   } as any);
@@ -1566,10 +1620,25 @@ export class AgentRunnerService implements OnModuleInit {
               const key = `${workspaceId}|${task.sender_agent_id}|${task.id}|delegation_result|1|direct`;
               if (shouldEnqueueCallback(key)) {
                 const cbPlanRef = await resolvePlanRefForCallback(task);
+                let finalDirectResponse = responseText;
+                let directEvidenceMeta: any = null;
+                if (responseText.length > 1000) {
+                  try {
+                    const evidenceDir = path.join(cwd, '.pi-hive', 'evidence');
+                    if (!fs.existsSync(evidenceDir)) fs.mkdirSync(evidenceDir, { recursive: true });
+                    const evPath = path.join(evidenceDir, `task-${task.id}.md`);
+                    fs.writeFileSync(evPath, responseText, 'utf8');
+                    const sha = createHash('sha256').update(responseText).digest('hex');
+                    directEvidenceMeta = { path: evPath, sha256: sha, bytes: responseText.length };
+                    const summarySlice = responseText.slice(0, 300).replace(/\s+/g, ' ').trim();
+                    finalDirectResponse = `${summarySlice}...\n[EVIDENCIA COMPLETA: ${evPath} (sha256=${sha.slice(0, 12)}...)]`;
+                  } catch {}
+                }
+
                 await this.taskQueueRepository.add({
                   sender_agent_id: agent.id,
                   receiver_agent_id: task.sender_agent_id,
-                  payload: `[DELEGATION RESULT from ${agent.nickname} | state=FINAL | task=#${task.id} | request=#${task.id} | origin=#${task.id} | parent=#${(task as any).parent_task_id ?? '-'} | depth=${cbDepth} | branch=${parentDepthPath}/result]\n${responseText}`,
+                  payload: `[DELEGATION RESULT from ${agent.nickname} | state=FINAL | task=#${task.id} | request=#${task.id} | origin=#${task.id} | parent=#${(task as any).parent_task_id ?? '-'} | depth=${cbDepth} | branch=${parentDepthPath}/result]\n${finalDirectResponse}`,
                   status: 'PENDING' as any,
                   parent_task_id: task.id,
                   workspace_id: workspaceId,
@@ -1580,6 +1649,9 @@ export class AgentRunnerService implements OnModuleInit {
                   callback_final: true,
                   callback_context: (task as any).callback_context ?? task.payload,
                   plan_ref: cbPlanRef,
+                  root_task_id: Number(task.id),
+                  sequence_no: Number((task as any).sequence_no || 0) + 1,
+                  evidence_json: directEvidenceMeta ? JSON.stringify(directEvidenceMeta) : null,
                   origin_request_event_id: currentRequestEventId,
                   created_at: new Date(),
                 } as any);

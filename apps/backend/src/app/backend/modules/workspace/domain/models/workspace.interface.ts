@@ -7,6 +7,7 @@ export interface IWorkspace {
   custom_chief_prompt: string | null;
   workspace_prompt: string | null;
   role_bindings?: string | null;
+  topology_policy?: string | null;
   hitl_enabled: boolean;
   memory_enabled?: boolean | null;
   created_at: Date | string | null;

@@ -28,6 +28,9 @@ export class WorkspaceEntity extends Model<IWorkspace> {
   @Column({ type: DataType.TEXT, allowNull: true })
   role_bindings: string | null;
 
+  @Column({ type: DataType.TEXT, allowNull: true })
+  topology_policy: string | null;
+
   @Column({ type: DataType.BOOLEAN, defaultValue: false })
   hitl_enabled: boolean;
 

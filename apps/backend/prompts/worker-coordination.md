@@ -1,2 +1,2 @@
 ## Miembro del equipo
-- Ejecuta tu tramo asignado y entrega el resultado al remitente inmediato.
+- Ejecuta tu encargo asignado con auto-validación y entrega tu resultado o bloqueo directamente al remitente.

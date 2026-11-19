@@ -13,6 +13,16 @@ export interface IAgent {
   additional_instruction: string | null;
   color: string | null;
   inject_context: boolean;
+  coordination_profile?: 'CHIEF' | 'ORCHESTRATOR' | 'SPECIALIST_P2P' | 'ATOMIC_WORKER' | 'SOLO' | null;
+  context_mode?: 'full' | 'minimal' | 'isolated' | null;
+  allowed_tools?: string[] | null;
+  is_ephemeral?: boolean;
+  parent_agent_id?: string | null;
+  ephemeral_ttl_at?: Date | string | null;
+  system_prompt_hash?: string | null;
+  session_root_task_id?: number | null;
+  session_turn_count?: number;
+  session_policy?: 'reuse_in_chain' | 'persistent' | 'per_task';
   thinkingLevel?: 'off'|'minimal'|'low'|'medium'|'high'|'xhigh'|'max';
   memory_enabled?: boolean | null;
   archived_at?: Date | string | null;

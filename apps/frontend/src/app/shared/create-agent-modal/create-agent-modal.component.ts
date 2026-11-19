@@ -20,6 +20,22 @@ import { IAgent } from '../../core/models/agent.model';
         <div class="field"><label>Role</label>
           <select [(ngModel)]="role"><option value="WORKER">WORKER</option><option value="CHIEF">CHIEF</option></select>
         </div>
+        <div class="field"><label>Perfil de Coordinación (L3)</label>
+          <select [(ngModel)]="coordinationProfile">
+            <option value="STANDARD">Estándar</option>
+            <option value="ORCHESTRATOR">Orquestador de Pipeline</option>
+            <option value="SPECIALIST_P2P">Especialista Técnico P2P</option>
+            <option value="ATOMIC_WORKER">Worker Atómico (Hoja)</option>
+            <option value="SOLO">Agente Autónomo Solo</option>
+          </select>
+        </div>
+        <div class="field"><label>Modo de Contexto (Tokens)</label>
+          <select [(ngModel)]="contextMode">
+            <option value="full">Completo (L1+L2+L3+L4 + Equipo)</option>
+            <option value="minimal">Mínimo (Delta + L3 + L4)</option>
+            <option value="isolated">Aislado (Solo CWD + L4)</option>
+          </select>
+        </div>
         <div class="field"><label>Proveedor (Pi) *</label>
           <select [(ngModel)]="selectedProvider" (ngModelChange)="onProviderChange()">
             <option value="">-- Selecciona proveedor --</option>
@@ -57,7 +73,7 @@ import { IAgent } from '../../core/models/agent.model';
             </div>
           </div>
         }
-        <div class="field full" [class.dimmed]="!injectContext"><label>Instrucción adicional (opcional)</label><textarea [(ngModel)]="instruction" rows="6" [disabled]="!injectContext" class="instruction-input"></textarea></div>
+        <div class="field full"><label>Instrucción adicional (L4 · Siempre activa)</label><textarea [(ngModel)]="instruction" rows="5" class="instruction-input" placeholder="Personalidad, contrato de entrega o reglas técnicas específicas de este agente"></textarea></div>
         <div class="err field full" *ngIf="error">{{ error }}</div>
       </div>
       <ng-template pTemplate="footer">
@@ -111,6 +127,8 @@ export class CreateAgentModalComponent implements OnInit {
       else { this.selectedProvider = ''; this.selectedModelId = ''; }
       this.color = a.color || this.randColor();
       this.instruction = (a as any).additional_instruction || '';
+      this.coordinationProfile = (a as any).coordination_profile || (a.role as any) || 'STANDARD';
+      this.contextMode = (a as any).context_mode || ((a as any).inject_context === false ? 'isolated' : 'full');
       this.injectContext = (a as any).inject_context !== false;
       this.memoryEnabled = (a as any).memory_enabled === true || (a as any).memoryPreference === true;
       this.thinkingLevel = (a as any).thinkingLevel || (a.task_state as any)?.thinkingLevel || 'low';
@@ -143,6 +161,8 @@ export class CreateAgentModalComponent implements OnInit {
   get isEdit(): boolean { return !!this._agent?.id; }
 
   nickname = ''; role: 'CHIEF' | 'WORKER' = 'WORKER';
+  coordinationProfile: string = 'STANDARD';
+  contextMode: string = 'full';
   modelProviders: ModelProvider[] = []; selectedProvider = ''; selectedModelId = '';
   availableEfforts: string[] = []; thinkingLevel: any = 'low';
   color = this.randColor(); instruction = ''; injectContext = true; error = ''; activeWs: IWorkspace | null = null; memoryEnabled = false; private memoryTouched = false;
@@ -221,8 +241,10 @@ export class CreateAgentModalComponent implements OnInit {
       const patch: any = {
         ...this._agent,
         name: this.nickname, nickname: this.nickname, role: this.role,
+        coordination_profile: this.coordinationProfile,
+        context_mode: this.contextMode,
         task_state: { ...(this._agent.task_state || {}), model: `${this.selectedProvider}/${this.selectedModelId}`, thinkingLevel: this.availableEfforts.length ? this.thinkingLevel : 'off' },
-        color: this.color, additional_instruction: this.injectContext ? (this.instruction || null) : null, inject_context: this.injectContext, thinkingLevel: this.availableEfforts.length ? this.thinkingLevel : 'off',
+        color: this.color, additional_instruction: this.instruction || null, inject_context: this.contextMode !== 'isolated', thinkingLevel: this.availableEfforts.length ? this.thinkingLevel : 'off',
         memory_enabled: !!this.memoryEnabled,
       };
       this.agentService.update(this._agent.id, patch).subscribe({
@@ -234,8 +256,10 @@ export class CreateAgentModalComponent implements OnInit {
     const agent: any = {
       id: (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : `agent-${Date.now()}`,
       name: this.nickname, nickname: this.nickname, role: this.role, status: 'IDLE',
+      coordination_profile: this.coordinationProfile,
+      context_mode: this.contextMode,
       current_session_id: null, task_state: { model: `${this.selectedProvider}/${this.selectedModelId}`, thinkingLevel: this.availableEfforts.length ? this.thinkingLevel : 'off' },
-      workspace_id: this.activeWs!.id, color: this.color, additional_instruction: this.injectContext ? (this.instruction || null) : null, inject_context: this.injectContext, thinkingLevel: this.availableEfforts.length ? this.thinkingLevel : 'off',
+      workspace_id: this.activeWs!.id, color: this.color, additional_instruction: this.instruction || null, inject_context: this.contextMode !== 'isolated', thinkingLevel: this.availableEfforts.length ? this.thinkingLevel : 'off',
       memory_enabled: !!this.memoryEnabled,
     };
     this.agentService.create(agent).subscribe({

@@ -16,4 +16,12 @@ export interface ITaskQueue {
   parent_task_callback?: boolean;
   callback_context?: string | null;
   callback_final?: boolean | null;
+  plan_ref?: number | null;
+  root_task_id?: number | null;
+  plan_node_id?: string | null;
+  sequence_no?: number;
+  p2p_round?: number;
+  evidence_json?: string | null;
+  output_gate_json?: string | null;
+  usage_json?: string | null;
 }

@@ -20,6 +20,18 @@ export class AgentSessionHistoryEntity extends Model<IAgentSessionHistory> {
   @Column(DataType.STRING)
   event_type: string;
 
+  @Column({ type: DataType.INTEGER, allowNull: true })
+  root_task_id: number | null;
+
+  @Column({ type: DataType.INTEGER, defaultValue: 0 })
+  sequence_no: number;
+
+  @Column({ type: DataType.INTEGER, allowNull: true })
+  tokens_before: number | null;
+
+  @Column({ type: DataType.INTEGER, allowNull: true })
+  tokens_after: number | null;
+
   @Column(DataType.TEXT)
   summary: string;
 

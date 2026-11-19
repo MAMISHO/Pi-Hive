@@ -121,8 +121,7 @@ import { effortFull, effortShort } from '../../core/utils/thinking-level.util';
     .kind-icon.bot circle{fill:currentColor;stroke:none}
     .status-line{display:flex;align-items:center;gap:6px;min-height:16px}
     .status-label{font-size:11px;color:var(--text-secondary);line-height:1.2}
-    .status-line.live .status-label{background:linear-gradient(90deg,var(--text-secondary) 0%,var(--agent-color,var(--accent-blue)) 45%,var(--text-secondary) 90%);background-size:220% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:shimmer-agent 1.8s ease-in-out infinite}
-    @keyframes shimmer-agent{0%{background-position:100% 0}100%{background-position:-100% 0}}
+    .status-line.live .status-label{color:var(--accent-blue);font-weight:500;}
     .q-mini{font-size:10px;color:var(--accent-amber);font-family:var(--font-mono);background:rgba(210,153,34,0.12);padding:1px 6px;border-radius:999px}
     .agent-role{font-size:9px;color:var(--accent-purple);font-weight:700;letter-spacing:.04em}
     .empty{font-size:12px;color:var(--text-muted);padding:8px 0}

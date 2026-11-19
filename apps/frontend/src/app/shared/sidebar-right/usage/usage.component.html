@@ -7,6 +7,13 @@
       <div class="u-card"><div class="u-label">Cache read</div><div class="u-value sm">{{ fmtNum(usageTotals.cacheRead) }}</div></div>
       <div class="u-card"><div class="u-label">Cache write</div><div class="u-value sm">{{ fmtNum(usageTotals.cacheWrite) }}</div></div>
     </div>
+    <div class="u-card highlight" *ngIf="usageTotals.totalTokens > 0">
+      <div class="u-label">Eficiencia de Tokens (Cache Hit)</div>
+      <div class="u-value sm" style="color: var(--accent-green)">
+        {{ ((usageTotals.cacheRead / (usageTotals.input + usageTotals.cacheRead || 1)) * 100).toFixed(1) }}%
+      </div>
+      <div class="u-sub">Ahorro activo por reutilización de sesiones y deltas</div>
+    </div>
     <div class="u-card cost"><div class="u-label">Coste</div><div class="u-value">{{ fmtCost(usageTotals.cost.total) }}</div><div class="u-sub">{{ usageTotals.costFromProvider ? 'reportado por proveedor' : 'estimado (catálogo)' }}</div></div>
     <div class="u-breakdown" *ngIf="usageTotals.cost.total || usageTotals.input || usageTotals.output">
       <div class="u-row"><span>Entrada</span><span>{{ fmtCost(usageTotals.cost.input) }}</span></div>

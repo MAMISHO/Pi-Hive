@@ -32,9 +32,29 @@ export function buildPlannerRoster(
   return [...byId.values()];
 }
 
-/** Expose all Pi-provided tools to every agent/session (no flow/role/task gating). */
-export function allowedToolsForTaskFlow(_flow?: string | null, _role?: string | null, _planningAllowed = true, _terminalWorkerResult = false): string[] {
-  return ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls', 'delegate_task', 'plan_delegation'];
+/** Filter allowed tools by role, profile and explicit agent configuration to save tokens. */
+export function allowedToolsForTaskFlow(
+  _flow?: string | null,
+  _role?: string | null,
+  _planningAllowed = true,
+  _terminalWorkerResult = false,
+  agentConfig?: { allowed_tools?: string[] | string | null; coordination_profile?: string | null; context_mode?: string | null } | null,
+): string[] {
+  const allTools = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls', 'delegate_task', 'plan_delegation'];
+  if (!agentConfig) {
+    return allTools;
+  }
+  if (agentConfig.allowed_tools) {
+    try {
+      const parsed = typeof agentConfig.allowed_tools === 'string' ? JSON.parse(agentConfig.allowed_tools) : agentConfig.allowed_tools;
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    } catch { /* fallback */ }
+  }
+  const profile = agentConfig.coordination_profile || _role || 'STANDARD';
+  if (profile === 'ATOMIC_WORKER' || agentConfig.context_mode === 'minimal') {
+    return ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'];
+  }
+  return allTools;
 }
 
 /** Planning remains available in all sessions. */

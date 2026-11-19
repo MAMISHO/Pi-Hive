@@ -86,6 +86,27 @@ export class TaskQueueEntity extends Model<ITaskQueue> {
   @Column({ type: DataType.INTEGER, allowNull: true })
   declare plan_ref: number | null;
 
+  @Column({ type: DataType.INTEGER, allowNull: true })
+  declare root_task_id: number | null;
+
+  @Column({ type: DataType.STRING, allowNull: true })
+  declare plan_node_id: string | null;
+
+  @Column({ type: DataType.INTEGER, defaultValue: 0 })
+  declare sequence_no: number;
+
+  @Column({ type: DataType.INTEGER, defaultValue: 0 })
+  declare p2p_round: number;
+
+  @Column({ type: DataType.TEXT, allowNull: true })
+  declare evidence_json: string | null;
+
+  @Column({ type: DataType.TEXT, allowNull: true })
+  declare output_gate_json: string | null;
+
+  @Column({ type: DataType.TEXT, allowNull: true })
+  declare usage_json: string | null;
+
   // id of the originating agent_chat_events request event (delegation/request tracing)
   @Column({ type: DataType.INTEGER, allowNull: true })
   declare origin_request_event_id: number | null;
