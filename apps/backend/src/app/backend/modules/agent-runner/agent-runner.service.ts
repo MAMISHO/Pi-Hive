@@ -966,7 +966,8 @@ export class AgentRunnerService implements OnModuleInit {
       const callbackFinalFlag = (task as any).callback_final;
       const isRootFinalCallback = agent.role === 'CHIEF' && callbackAtUserRoot && isDelegationResult
         && (callbackFinalFlag === true || callbackFinalFlag === 1 || callbackFinalFlag === '1')
-        && (!activePlan || activePlan.state !== 'active');
+        && (!activePlan || activePlan.state !== 'active')
+        && task.task_flow !== 'delegation_failed';
       if (isRootFinalCallback && !explicitChiefRecipient && sender?.role !== 'USER') {
         // A no-plan root result belongs to the agent that just closed this branch.
         // Audits may request a correction there; they must not bypass it to reopen
