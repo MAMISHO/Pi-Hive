@@ -5,6 +5,7 @@ export const PROMPT_FILES = {
   CHIEF_DEFAULT: 'chief-default.md',
   WORKER_COORDINATION: 'worker-coordination.md',
   MEMORY_EXPLORATION: 'memory-exploration.md',
+  EPHEMERAL_DELEGATION_POLICY: 'coordination/ephemeral-delegation-policy.md',
 } as const;
 
 export const PROMPT_IDS = {

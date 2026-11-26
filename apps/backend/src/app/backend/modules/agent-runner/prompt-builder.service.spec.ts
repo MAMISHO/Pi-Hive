@@ -10,7 +10,7 @@ describe('PromptBuilderService migration prompt layers', () => {
   beforeEach(() => {
     const memorySkill = `[SKILL · Memoria inteligente del workspace (MCP)]\ntu primera llamada de herramienta debe ser {{QUERY_TOOL}} (nombre MCP completo), no ls/find/grep/read/bash.\nRelaciones: {{FOCUSED_TOOLS}}. {{STATUS_HINT}} {{MAP_HINT}}\nNo uses nombres cortos. Nunca ejecutes nombres MCP mediante bash.\nSi es insuficiente, refina (1-2) y luego fallback acotado.\n{{WRITE_NOTE}}\nHerramientas de memoria expuestas en esta sesión (nombre MCP completo): {{EXPOSED_TOOLS}}.`;
     builder = new PromptBuilderService({ get: async () => ({ id: 'ws', name: 'landing-template-harness', path: '/tmp/landing-template-harness', role_bindings: '{"orchestration":"worker-id","harness_engineering":"missing"}' } as any) } as any,
-      { systemDefaultContent: '[BASE] rule', chiefDefaultContent: '[CHIEF] rule', memoryExplorationContent: memorySkill, renderChief: (content: string) => content, renderWorkerCoordination: () => '[ROLE] rule' } as any);
+      { systemDefaultContent: '[BASE] rule', chiefDefaultContent: '[CHIEF] rule', memoryExplorationContent: memorySkill, ephemeralDelegationPolicyContent: '[EPHEMERAL_POLICY] delegate multi-file batches', renderChief: (content: string) => content, renderWorkerCoordination: () => '[ROLE] rule' } as any);
     jest.spyOn((builder as any), 'resolveSystemPrompt').mockResolvedValue('[BASE] rule');
   });
 
@@ -65,6 +65,29 @@ describe('PromptBuilderService migration prompt layers', () => {
     expect(final).not.toContain('objetivo raíz largo');
     const stats = builder.promptStats({ system: 'abcd', turn: 'abc' });
     expect(stats).toEqual({ system: { chars: 4, estimatedTokens: 1 }, turn: { chars: 3, estimatedTokens: 1 } });
+  });
+
+  it('injects ephemeral delegation policy via PromptCatalogService for template specialists and agents with spawn_ephemeral_worker, never for ephemerals', async () => {
+    const specialistPrompt = await builder.buildSystem({ agent: { ...worker, is_ephemeral: false }, team: [agent, worker] });
+    expect(specialistPrompt).toContain('[EPHEMERAL_POLICY] delegate multi-file batches');
+
+    const chiefWithSpawn = await builder.buildSystem({
+      agent: { ...agent, is_ephemeral: false, allowed_tools: ['delegate_task', 'spawn_ephemeral_worker'] },
+      team: [agent, worker],
+    });
+    expect(chiefWithSpawn).toContain('[EPHEMERAL_POLICY] delegate multi-file batches');
+
+    const chiefWithoutSpawn = await builder.buildSystem({
+      agent: { ...agent, is_ephemeral: false, allowed_tools: ['delegate_task', 'plan_delegation'] },
+      team: [agent, worker],
+    });
+    expect(chiefWithoutSpawn).not.toContain('[EPHEMERAL_POLICY]');
+
+    const ephemeralPrompt = await builder.buildSystem({
+      agent: { ...worker, is_ephemeral: true, context_mode: 'minimal', allowed_tools: ['bash', 'read'] },
+      team: [agent, worker],
+    });
+    expect(ephemeralPrompt).not.toContain('[EPHEMERAL_POLICY]');
   });
 
   it('resolves a roleKey to the active workspace agent and tolerates renamed aliases', async () => {

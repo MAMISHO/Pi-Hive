@@ -10,6 +10,7 @@ import {
   resolveEphemeralModelConfig,
   spawnEphemeralWorker,
 } from './ephemeral-worker.js';
+import { normalizeToolList, normalizeToolName, shouldEnforceAcpIsolation } from './tool-normalization.js';
 
 describe('spawn_ephemeral_worker', () => {
   const callerAgent: IAgent = {
@@ -246,5 +247,75 @@ describe('spawn_ephemeral_worker', () => {
     expect(r3.consolidatedPayload).toContain('Worker-A');
     expect(r3.consolidatedPayload).toContain('Worker-B');
     expect(r3.consolidatedPayload).toContain('Worker-C');
+  });
+
+  it('normalizes external/ACP tool aliases in spawn_ephemeral_worker and falls back to atomic execution defaults', async () => {
+    const addedAgents: IAgent[] = [];
+    const makeRepoCtx = () => ({
+      callerAgent,
+      parentTask,
+      workspaceId: 'ws-alpha',
+      rootTaskId: 42,
+      parentDepth: 1,
+      parentDepthPath: '/root/Orch',
+      planRef: null,
+      agentRepository: {
+        add: async (a: IAgent) => {
+          addedAgents.push(a);
+          return a;
+        },
+      },
+      taskQueueRepository: {
+        add: async (t: any) => ({ ...t, id: 300 + addedAgents.length }),
+      },
+    });
+
+    await spawnEphemeralWorker(
+      {
+        name: 'AliasWorker',
+        instruction: 'Transform files.',
+        allowed_tools: [
+          'run_command',
+          'shell',
+          'exec',
+          'execute',
+          'view_file',
+          'read_file',
+          'write_to_file',
+          'write_file',
+          'replace_file_content',
+          'multi_replace_file_content',
+          'edit_file',
+          'grep_search',
+          'find_by_name',
+          'list_dir',
+        ],
+      },
+      makeRepoCtx(),
+    );
+
+    expect(addedAgents[0].allowed_tools).toEqual(['bash', 'read', 'write', 'edit', 'grep', 'find', 'ls']);
+
+    await spawnEphemeralWorker(
+      {
+        name: 'DefaultWorker',
+        instruction: 'Run default tools.',
+        allowed_tools: ['   ', ''],
+      },
+      makeRepoCtx(),
+    );
+
+    expect(addedAgents[1].allowed_tools).toEqual(['bash', 'read', 'edit', 'write', 'grep', 'find', 'ls']);
+    expect(normalizeToolName('replace_file_content')).toBe('edit');
+    expect(normalizeToolList(['run_command', 'bash', 'view_file'])).toEqual(['bash', 'read']);
+    expect(allowedToolsForTaskFlow('direct', 'WORKER', true, false, { allowed_tools: ['run_command', 'view_file'] })).toEqual(['bash', 'read']);
+  });
+
+  it('never triggers ACP isolation on ephemeral workers and enforces it only on pure orchestration agents', () => {
+    expect(shouldEnforceAcpIsolation({ role: 'WORKER', is_ephemeral: true }, ['run_command', 'view_file'])).toBe(false);
+    expect(shouldEnforceAcpIsolation({ role: 'WORKER', is_ephemeral: true }, ['read', 'grep'])).toBe(false);
+    expect(shouldEnforceAcpIsolation({ role: 'CHIEF', is_ephemeral: false }, ['delegate_task', 'plan_delegation'])).toBe(true);
+    expect(shouldEnforceAcpIsolation({ role: 'WORKER', is_ephemeral: false }, ['read', 'grep', 'delegate_task'])).toBe(true);
+    expect(shouldEnforceAcpIsolation({ role: 'WORKER', is_ephemeral: false }, ['run_command', 'view_file', 'delegate_task'])).toBe(false);
   });
 });

@@ -46,4 +46,8 @@ export class FilePromptProvider implements IPromptProvider {
   getMemoryExploration(): string {
     return this.get(PROMPT_FILES.MEMORY_EXPLORATION);
   }
+
+  getEphemeralDelegationPolicy(): string {
+    return this.get(PROMPT_FILES.EPHEMERAL_DELEGATION_POLICY);
+  }
 }

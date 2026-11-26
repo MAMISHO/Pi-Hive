@@ -12,6 +12,7 @@ export class PromptCatalogService {
   get chiefDefaultContent(): string { return this.provider.getChiefDefault(); }
   get workerCoordinationContent(): string { return this.provider.getWorkerCoordination(); }
   get memoryExplorationContent(): string { return this.provider.getMemoryExploration(); }
+  get ephemeralDelegationPolicyContent(): string { return this.provider.getEphemeralDelegationPolicy(); }
 
   renderChief(template: string, teamRoster: string): string {
     return (template || this.chiefDefaultContent).replace('{{TEAM_ROSTER}}', teamRoster);

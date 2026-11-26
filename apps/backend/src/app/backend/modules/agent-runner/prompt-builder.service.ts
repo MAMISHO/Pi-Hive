@@ -6,6 +6,7 @@ import { WorkspaceSystemPromptEntity } from '../system-prompts/infra/persistence
 import { IWorkspaceRepository, IWorkspaceRepositoryToken } from '../workspace/domain/repositories/workspace-repository.interface.js';
 import { PromptCatalogService } from '../../core/infra/prompts/prompt-catalog.service.js';
 import { stripDelegationEnvelope } from './delegation-runtime-policy.js';
+import { normalizeToolList } from './tool-normalization.js';
 
 @Injectable()
 export class PromptBuilderService {
@@ -102,6 +103,20 @@ export class PromptBuilderService {
       roleBlock = this.prompts.renderWorkerCoordination(teamRoster);
     }
 
+    const allowedTools = this.parseAgentAllowedTools(agent);
+    const shouldInjectEphemeralPolicy =
+      !(agent as any).is_ephemeral &&
+      (agent.role === 'WORKER' || allowedTools.includes('spawn_ephemeral_worker'));
+    let ephemeralPolicyBlock = '';
+    if (shouldInjectEphemeralPolicy) {
+      try {
+        const policy = String(this.prompts.ephemeralDelegationPolicyContent || '').trim();
+        if (policy) ephemeralPolicyBlock = `\n${policy}`;
+      } catch {
+        ephemeralPolicyBlock = '';
+      }
+    }
+
     const wsPrompt = (workspace as any)?.workspace_prompt?.trim()
       ? `\n[INSTRUCCIONES DEL WORKSPACE]\n${String((workspace as any).workspace_prompt).trim()}`
       : '';
@@ -173,6 +188,7 @@ export class PromptBuilderService {
       wsPrompt,
       '',
       roleBlock.trim(),
+      ephemeralPolicyBlock,
       additional,
       memoryBlock,
       `\n[RESPONSABILIDADES DEL WORKSPACE]\n${bindings}`,
@@ -245,6 +261,20 @@ export class PromptBuilderService {
     const callbackDelta = flow !== 'direct' ? `${delegationNote}${hasPlan ? planNote : callbackPlanningNote}` : '';
     const directDelta = flow === 'direct' ? `${deliveryNote}${!routine ? `${planningNote}${asyncNote}${turnNote}${hasPlan ? planNote : ''}` : ''}` : '';
     return `[PI-HIVE]${senderLine}${originLine}${meta}${callbackDelta}${directDelta}${originHint}\n---\n${taskPayload}`;
+  }
+
+  private parseAgentAllowedTools(agent: IAgent): string[] {
+    const raw = (agent as any)?.allowed_tools;
+    if (Array.isArray(raw)) return normalizeToolList(raw);
+    if (typeof raw === 'string') {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return normalizeToolList(parsed);
+      } catch {
+        return [];
+      }
+    }
+    return [];
   }
 
   private async resolveSystemPrompt(workspace: IWorkspace | null): Promise<string> {

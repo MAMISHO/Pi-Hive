@@ -5,6 +5,7 @@ import { AgentStatus } from '../agent/domain/models/agent-status.enum.js';
 import type { IAgentRepository } from '../agent/domain/repositories/agent-repository.interface.js';
 import type { ITaskQueue } from '../task-queue/domain/models/task-queue.interface.js';
 import type { ITaskQueueRepository } from '../task-queue/domain/repositories/task-queue-repository.interface.js';
+import { CANONICAL_EXECUTION_TOOLS, normalizeToolList } from './tool-normalization.js';
 
 export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
@@ -42,7 +43,7 @@ export interface SpawnEphemeralWorkerResult {
   resolvedThinkingLevel: ThinkingLevel;
 }
 
-const DEFAULT_EPHEMERAL_TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'];
+const DEFAULT_EPHEMERAL_TOOLS = [...CANONICAL_EXECUTION_TOOLS];
 const DEFAULT_EPHEMERAL_TTL_MS = 2 * 60 * 60 * 1000; // +2h
 const VALID_THINKING_LEVELS = new Set<ThinkingLevel>(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 
@@ -233,10 +234,7 @@ export async function spawnEphemeralWorker(
   const shortSuffix = ephemeralId.slice(-6);
   const ephemeralNickname = `${roleLabel}-${shortSuffix}`;
 
-  const allowedTools =
-    Array.isArray(params.allowed_tools) && params.allowed_tools.length > 0
-      ? params.allowed_tools.map((t) => String(t).trim()).filter(Boolean)
-      : [...DEFAULT_EPHEMERAL_TOOLS];
+  const allowedTools = normalizeToolList(params.allowed_tools, DEFAULT_EPHEMERAL_TOOLS);
 
   const ephemeralAgentData: IAgent = {
     id: ephemeralId,

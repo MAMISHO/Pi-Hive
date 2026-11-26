@@ -25,6 +25,7 @@ import { detectCopyPasteInstruction } from './delegation-instruction-guard.js';
 import { explicitlyRequestsAgent } from './delegation-plan-validation.js';
 import { allowedToolsForTaskFlow, buildActiveRootGoalBlock, buildPlannerRoster, canPlanDelegation, explicitRecipientFromRequest, formatDelegationProgressSummary, selectCallbackInstruction } from './delegation-runtime-policy.js';
 import { spawnEphemeralWorker, ephemeralFanInCoordinator, type ThinkingLevel } from './ephemeral-worker.js';
+import { normalizeToolList, shouldEnforceAcpIsolation } from './tool-normalization.js';
 import { taskEventEmitter } from '../task-queue/infra/persistence/sequalize/entities/task-queue.schema.js';
 import { AgentStatus } from '../agent/domain/models/agent-status.enum.js';
 import { AgentSessionHistoryEntity } from '../session-history/infra/persistence/sequalize/entities/agent-session-history.schema.js';
@@ -1498,9 +1499,12 @@ export class AgentRunnerService implements OnModuleInit {
           if (ame.type === 'thinking_delta' && ame.delta) {
             if (discardStreamingEvents) return;
             thinkBuf += ame.delta;
-            // Guard against native ACP shell/file tool bypass on orchestration-only agents (e.g. CHIEF without bash/edit/write)
-            const allowsShellOrWrite = Array.isArray(sessionTools) && (sessionTools.includes('bash') || sessionTools.includes('edit') || sessionTools.includes('write'));
-            if (!allowsShellOrWrite && /\[Antigravity tool:\s*(?!pi-bridge_pi_(?:delegate_task|plan_delegation|memory_)|memory_)[^\]]*(?:node\s+-e|bash|sh\s|rm\s|cat\s|sed\s|grep\s|writeFileSync|fs\.)/i.test(ame.delta)) {
+            // Guard against native ACP shell/file tool bypass on orchestration-only agents (non-ephemeral CHIEF or non-ephemeral without bash/edit/write)
+            const normalizedSessionTools = normalizeToolList(sessionTools);
+            if (
+              shouldEnforceAcpIsolation(agent, normalizedSessionTools) &&
+              /\[Antigravity tool:\s*(?!pi-bridge_pi_(?:delegate_task|plan_delegation|memory_)|memory_)[^\]]*(?:node\s+-e|bash|sh\s|rm\s|cat\s|sed\s|grep\s|writeFileSync|fs\.)/i.test(ame.delta)
+            ) {
               triggerDoomLoop('Violación de aislamiento ACP: el orquestador intentó ejecutar comandos nativos de shell/archivo fuera de sus permisos (solo se permite delegar y consultar memoria).');
             }
             agentEventEmitter.emit('agent:stream:text', { agentId: agent.id, workspaceId, taskId: task.id, runId, seq: ++seq, delta: ame.delta, kind: 'thinking', emittedAt: Date.now() });

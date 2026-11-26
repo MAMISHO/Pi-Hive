@@ -1,4 +1,5 @@
 import type { ITaskQueue } from '../task-queue/domain/models/task-queue.interface.js';
+import { normalizeToolList } from './tool-normalization.js';
 
 /** The direct request being resumed is authoritative; inherited callback context is older. */
 export function stripDelegationEnvelope(value: string): string {
@@ -48,11 +49,13 @@ export function allowedToolsForTaskFlow(
     try {
       const parsed = typeof agentConfig.allowed_tools === 'string' ? JSON.parse(agentConfig.allowed_tools) : agentConfig.allowed_tools;
       if (Array.isArray(parsed) && parsed.length > 0) {
-        const result = [...parsed];
-        if (result.includes('delegate_task') && !result.includes('spawn_ephemeral_worker')) {
-          result.push('spawn_ephemeral_worker');
+        const result = normalizeToolList(parsed);
+        if (result.length > 0) {
+          if (result.includes('delegate_task') && !result.includes('spawn_ephemeral_worker')) {
+            result.push('spawn_ephemeral_worker');
+          }
+          return result;
         }
-        return result;
       }
     } catch { /* fallback */ }
   }
