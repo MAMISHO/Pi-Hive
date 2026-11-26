@@ -54,4 +54,8 @@ export class FilePromptProvider implements IPromptProvider {
   getEphemeralExecutionDiscipline(): string {
     return this.get(PROMPT_FILES.EPHEMERAL_EXECUTION_DISCIPLINE);
   }
+
+  getMemoryBackedDelegation(): string {
+    return this.get(PROMPT_FILES.MEMORY_BACKED_DELEGATION);
+  }
 }

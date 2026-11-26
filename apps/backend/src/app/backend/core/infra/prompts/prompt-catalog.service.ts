@@ -14,6 +14,7 @@ export class PromptCatalogService {
   get memoryExplorationContent(): string { return this.provider.getMemoryExploration(); }
   get ephemeralDelegationPolicyContent(): string { return this.provider.getEphemeralDelegationPolicy(); }
   get ephemeralExecutionDisciplineContent(): string { return this.provider.getEphemeralExecutionDiscipline(); }
+  get memoryBackedDelegationContent(): string { return this.provider.getMemoryBackedDelegation(); }
 
   renderChief(template: string, teamRoster: string): string {
     return (template || this.chiefDefaultContent).replace('{{TEAM_ROSTER}}', teamRoster);

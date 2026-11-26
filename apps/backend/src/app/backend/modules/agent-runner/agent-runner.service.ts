@@ -983,7 +983,7 @@ export class AgentRunnerService implements OnModuleInit {
         && !!activePlan && activePlan.state !== 'active';
       const memoryWorkspace = await this.workspaceRepository.get(workspaceId);
       const memoryState = this.memoryService ? await this.memoryService.isMemoryEffective(agent, memoryWorkspace as any) : null;
-      const memoryEffective = !!memoryState?.effective && !terminalWorkerResult;
+      const memoryEffective = !!memoryState?.effective && !terminalWorkerResult && !agent.is_ephemeral;
       if (memoryState) {
         this.trace.record({ runId, agentId: agent.id, eventType: 'memory_state', taskId: task.id, workspaceId,
           eventData: { effective: memoryState.effective, reason: memoryState.reason, globalEnabled: memoryState.globalEnabled, configured: memoryState.configured, available: memoryState.available, workspaceEnabled: memoryState.workspaceEnabled, agentEnabled: memoryState.agentEnabled } }).catch(() => {});

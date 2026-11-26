@@ -10,7 +10,7 @@ describe('PromptBuilderService migration prompt layers', () => {
   beforeEach(() => {
     const memorySkill = `[SKILL · Memoria inteligente del workspace (MCP)]\ntu primera llamada de herramienta debe ser {{QUERY_TOOL}} (nombre MCP completo), no ls/find/grep/read/bash.\nRelaciones: {{FOCUSED_TOOLS}}. {{STATUS_HINT}} {{MAP_HINT}}\nNo uses nombres cortos. Nunca ejecutes nombres MCP mediante bash.\nSi es insuficiente, refina (1-2) y luego fallback acotado.\n{{WRITE_NOTE}}\nHerramientas de memoria expuestas en esta sesión (nombre MCP completo): {{EXPOSED_TOOLS}}.`;
     builder = new PromptBuilderService({ get: async () => ({ id: 'ws', name: 'landing-template-harness', path: '/tmp/landing-template-harness', role_bindings: '{"orchestration":"worker-id","harness_engineering":"missing"}' } as any) } as any,
-      { systemDefaultContent: '[BASE] rule', chiefDefaultContent: '[CHIEF] rule', memoryExplorationContent: memorySkill, ephemeralDelegationPolicyContent: '[EPHEMERAL_POLICY] delegate multi-file batches', ephemeralExecutionDisciplineContent: '[EPHEMERAL_DISCIPLINE] execute strict brief', renderChief: (content: string) => content, renderWorkerCoordination: () => '[ROLE] rule' } as any);
+      { systemDefaultContent: '[BASE] rule', chiefDefaultContent: '[CHIEF] rule', memoryExplorationContent: memorySkill, ephemeralDelegationPolicyContent: '[EPHEMERAL_POLICY] delegate multi-file batches', ephemeralExecutionDisciplineContent: '[EPHEMERAL_DISCIPLINE] execute strict brief', memoryBackedDelegationContent: '[MEMORY_BACKED_DELEGATION] delegators own persistent memory', renderChief: (content: string) => content, renderWorkerCoordination: () => '[ROLE] rule' } as any);
     jest.spyOn((builder as any), 'resolveSystemPrompt').mockResolvedValue('[BASE] rule');
   });
 
@@ -92,6 +92,42 @@ describe('PromptBuilderService migration prompt layers', () => {
     });
     expect(ephemeralPrompt).not.toContain('[EPHEMERAL_POLICY]');
     expect(ephemeralPrompt).toContain('[EPHEMERAL_DISCIPLINE] execute strict brief');
+  });
+
+  it('enforces memory-backed delegation asymmetry between delegators and ephemeral workers', async () => {
+    const delegatorWithMemory = await builder.buildSystem({
+      agent: { ...worker, is_ephemeral: false, memory_enabled: true },
+      team: [agent, worker],
+    });
+    expect(delegatorWithMemory).toContain('[MEMORY_BACKED_DELEGATION] delegators own persistent memory');
+    expect(delegatorWithMemory).toContain('[EPHEMERAL_POLICY] delegate multi-file batches');
+    expect(delegatorWithMemory).not.toContain('[EPHEMERAL_DISCIPLINE]');
+    expect(delegatorWithMemory.match(/\[MEMORY_BACKED_DELEGATION\]/g)).toHaveLength(1);
+
+    const delegatorWithoutMemory = await builder.buildSystem({
+      agent: { ...worker, is_ephemeral: false, memory_enabled: false },
+      team: [agent, worker],
+    });
+    expect(delegatorWithoutMemory).not.toContain('[MEMORY_BACKED_DELEGATION]');
+    expect(delegatorWithoutMemory).toContain('[EPHEMERAL_POLICY] delegate multi-file batches');
+
+    const delegatorWithMemoryFlagButDisabledRuntime = await builder.buildSystem({
+      agent: { ...worker, is_ephemeral: false, memory_enabled: true },
+      team: [agent, worker],
+      memoryEffective: false,
+    });
+    expect(delegatorWithMemoryFlagButDisabledRuntime).not.toContain('[MEMORY_BACKED_DELEGATION]');
+
+    const ephemeralWithMemoryFlag = await builder.buildSystem({
+      agent: { ...worker, is_ephemeral: true, memory_enabled: true, context_mode: 'minimal', allowed_tools: ['bash', 'read'] },
+      team: [agent, worker],
+      memoryEffective: true,
+      memoryToolNames: ['mcp__nexo_palace__memory_query'],
+    });
+    expect(ephemeralWithMemoryFlag).toContain('[EPHEMERAL_DISCIPLINE] execute strict brief');
+    expect(ephemeralWithMemoryFlag).not.toContain('[MEMORY_BACKED_DELEGATION]');
+    expect(ephemeralWithMemoryFlag).not.toContain('[EPHEMERAL_POLICY]');
+    expect(ephemeralWithMemoryFlag).not.toContain('[SKILL · Memoria inteligente');
   });
 
   it('resolves a roleKey to the active workspace agent and tolerates renamed aliases', async () => {

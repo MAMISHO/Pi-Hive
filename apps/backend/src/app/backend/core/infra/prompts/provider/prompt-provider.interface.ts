@@ -8,4 +8,5 @@ export interface IPromptProvider {
   getMemoryExploration(): string;
   getEphemeralDelegationPolicy(): string;
   getEphemeralExecutionDiscipline(): string;
+  getMemoryBackedDelegation(): string;
 }

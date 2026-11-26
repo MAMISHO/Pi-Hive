@@ -7,6 +7,7 @@ export const PROMPT_FILES = {
   MEMORY_EXPLORATION: 'memory-exploration.md',
   EPHEMERAL_DELEGATION_POLICY: 'coordination/ephemeral-delegation-policy.md',
   EPHEMERAL_EXECUTION_DISCIPLINE: 'coordination/ephemeral-execution-discipline.md',
+  MEMORY_BACKED_DELEGATION: 'coordination/memory-backed-delegation.md',
 } as const;
 
 export const PROMPT_IDS = {

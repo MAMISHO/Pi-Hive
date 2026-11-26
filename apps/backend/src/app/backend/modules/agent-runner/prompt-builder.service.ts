@@ -103,9 +103,10 @@ export class PromptBuilderService {
       roleBlock = this.prompts.renderWorkerCoordination(teamRoster);
     }
 
+    const isEphemeral = !!(agent as any).is_ephemeral;
     const allowedTools = this.parseAgentAllowedTools(agent);
     const shouldInjectEphemeralPolicy =
-      !(agent as any).is_ephemeral &&
+      !isEphemeral &&
       (agent.role === 'WORKER' || allowedTools.includes('spawn_ephemeral_worker'));
     let ephemeralPolicyBlock = '';
     if (shouldInjectEphemeralPolicy) {
@@ -115,7 +116,7 @@ export class PromptBuilderService {
       } catch {
         ephemeralPolicyBlock = '';
       }
-    } else if ((agent as any).is_ephemeral) {
+    } else if (isEphemeral) {
       try {
         const discipline = String(this.prompts.ephemeralExecutionDisciplineContent || '').trim();
         if (discipline) ephemeralPolicyBlock = `\n${discipline}`;
@@ -166,7 +167,8 @@ export class PromptBuilderService {
       ? memoryToolNames.join(', ')
       : '(aún no identificadas; usa únicamente las herramientas de memoria efectivamente expuestas por esta sesión)';
     let memoryBlock = '';
-    if ((params as any).memoryEffective) {
+    const effectiveMemory = !isEphemeral && !!(params as any).memoryEffective;
+    if (effectiveMemory) {
       let skill = '';
       try { skill = String(this.prompts.memoryExplorationContent || '').trim(); } catch { skill = ''; }
       if (skill) {
@@ -188,6 +190,22 @@ export class PromptBuilderService {
       memoryBlock = `${memoryBlock}${swarmMemoryProtocol}`;
     }
 
+    const agentMemoryFlag = (agent as any).memory_enabled;
+    const hasMemoryEffectiveParam = (params as any).memoryEffective !== undefined;
+    const shouldInjectMemoryBackedDelegation =
+      !isEphemeral && (hasMemoryEffectiveParam ? effectiveMemory : agentMemoryFlag === true);
+    let memoryBackedDelegationBlock = '';
+    if (shouldInjectMemoryBackedDelegation) {
+      try {
+        const content = String(this.prompts.memoryBackedDelegationContent || '').trim();
+        if (content && !memoryBlock.includes(content) && !additional.includes(content) && !systemPrompt.includes(content)) {
+          memoryBackedDelegationBlock = `\n${content}`;
+        }
+      } catch {
+        memoryBackedDelegationBlock = '';
+      }
+    }
+
     return [
       identity,
       '',
@@ -196,6 +214,7 @@ export class PromptBuilderService {
       '',
       roleBlock.trim(),
       ephemeralPolicyBlock,
+      memoryBackedDelegationBlock,
       additional,
       memoryBlock,
       `\n[RESPONSABILIDADES DEL WORKSPACE]\n${bindings}`,
