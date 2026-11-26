@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Optional, Param, Post, Put, Query } from '@nestjs/common';
 import { Inject } from '@nestjs/common';
 
 import { Op } from 'sequelize';
@@ -7,11 +7,13 @@ import { ITaskQueueRepository, ITaskQueueRepositoryToken } from '../../../domain
 import { taskEventEmitter } from '../../persistence/sequalize/entities/task-queue.schema.js';
 import { TaskQueueEntity } from '../../persistence/sequalize/entities/task-queue.schema.js';
 import { AgentEntity } from '../../../../agent/infra/persistence/sequalize/entities/agent.schema.js';
+import { AgentRunnerService } from '../../../../agent-runner/agent-runner.service.js';
 
 @Controller('tasks')
 export class TaskQueueController {
   constructor(
     @Inject(ITaskQueueRepositoryToken) private taskQueueRepository: ITaskQueueRepository,
+    @Optional() @Inject(AgentRunnerService) private readonly agentRunner?: AgentRunnerService,
   ) {}
 
   @Get()
@@ -41,9 +43,34 @@ export class TaskQueueController {
 
   @Post()
   async create(@Body() task: ITaskQueue): Promise<ITaskQueue> {
+    if (!task.status) {
+      task.status = 'PENDING' as any;
+    }
     const created = await this.taskQueueRepository.add(task);
     // entity hooks emit task:pending/task:updated/task:changed (canonical, deduped)
     return created;
+  }
+
+  @Post(':id/stop')
+  async stopTask(@Param('id') id: string): Promise<any> {
+    const taskId = parseInt(id, 10);
+    if (this.agentRunner) {
+      return this.agentRunner.cancelTaskById(taskId, 'api_stop');
+    }
+    const task = await this.taskQueueRepository.get(taskId);
+    if (!task) return { ok: false, status: 'not_found' };
+    task.status = 'STOPPED' as any;
+    (task as any).response = '⏹️ Tarea detenida por API.';
+    await this.taskQueueRepository.update(task);
+    return { ok: true, status: 'STOPPED' };
+  }
+
+  @Post('workspace/:workspaceId/stop-all')
+  async stopWorkspace(@Param('workspaceId') workspaceId: string): Promise<any> {
+    if (this.agentRunner) {
+      return this.agentRunner.stopWorkspaceAgents(workspaceId);
+    }
+    return { ok: false, stopped: 0 };
   }
 
   @Put(':id/status')

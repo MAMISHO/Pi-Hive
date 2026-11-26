@@ -206,6 +206,13 @@ export class AgentController {
     const all = await this.agentRepository.getAll();
     const ws = agentData.workspace_id;
     if (!ws) throw new Error('workspace_id is required (no hive without workspace)');
+    if (!agentData.id || !String(agentData.id).trim()) {
+      const slug = String(agentData.nickname || agentData.name || 'agent')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'agent';
+      agentData.id = `${ws}-${slug}-${Date.now().toString(36)}`;
+    }
     const inWs = all.filter((a: any) => a.workspace_id === ws && !a.archived_at);
     if (agentData.role === 'CHIEF' && inWs.some((a: any) => a.role === 'CHIEF')) throw new Error('Workspace already has a chief agent');
     const used = new Set(inWs.map((a:any)=>a.color).filter(Boolean));
@@ -222,6 +229,11 @@ export class AgentController {
     }
     const created = await this.agentRepository.add(agentData);
     return this.decorate(created);
+  }
+
+  @Post('workspace/:workspaceId/cleanup-ephemerals')
+  async cleanupEphemerals(@Param('workspaceId') workspaceId: string) {
+    return this.agentRunner.cleanupWorkspaceEphemerals(workspaceId);
   }
 
   @Put(':id/stop') async stop(@Param('id') id: string) { try { const stopped = await this.agentRunner.stopAgent(id, { reason: 'user_stop', notifySender: false }); agentEventEmitter.emit('agent:stop', { agentId: id, reason: 'user_stop', notifySender: false }); return { stopped: !!stopped }; } catch (e) { console.error('[agents][STOP] failed', id, e); agentEventEmitter.emit('agent:stop', { agentId: id, reason: 'user_stop', notifySender: false }); return { stopped: false }; } }

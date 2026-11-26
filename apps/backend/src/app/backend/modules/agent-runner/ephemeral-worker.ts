@@ -49,8 +49,9 @@ const VALID_THINKING_LEVELS = new Set<ThinkingLevel>(['off', 'minimal', 'low', '
 export const DEFAULT_EPHEMERAL_DISCIPLINE = [
   'DISCIPLINA DE WORKER EFÍMERO (OBLIGATORIA):',
   '- PROHIBIDO usar `bash` para inspección pasiva de archivos (`cat`, `ls`, `head`, `tail`, `grep`, `find`, `sed`). Usa directamente las herramientas `read`, `grep`, `find` y `ls`.',
+  '- LECTURA EFICIENTE: usa `grep` para ubicar líneas exactas y haz 1–2 lecturas amplias (`read` de 300–600 líneas) en lugar de múltiples lecturas fragmentadas de 50 líneas.',
   '- Escribe o edita los artefactos objetivo directamente con `write` o `edit`.',
-  '- Reserva `bash` exclusivamente para ejecutar CLIs, validadores, tests o builds.',
+  '- BATCHING CLI: encadena comandos CLI secuenciales con `&&` en 1 sola llamada `bash` (reserva `bash` solo para CLIs, validadores, tests o builds).',
   '- Sé conciso y completa la tarea en el mínimo número de turnos posible.',
 ].join('\n');
 

@@ -73,7 +73,7 @@ export class PromptBuilderService {
     const systemPrompt = (await this.resolveSystemPrompt(workspace)) || '';
     const teamRoster = (team || [])
       .filter((a: any) => a && a.id && a.id !== agent.id)
-      .filter((a: any) => a.archived_at == null)
+      .filter((a: any) => a.archived_at == null && !a.is_ephemeral)
       .filter((a: any) => !!agent.workspace_id && a.workspace_id === agent.workspace_id)
       .filter((a: any, i: number, arr: any[]) => arr.findIndex((x: any) => x.id === a.id) === i)
       .map((a: any) => `- alias/nickname: ${a.nickname} | rol: ${a.role}${a.coordination_profile ? ` (${a.coordination_profile})` : ''} | id: ${a.id}`)

@@ -1261,6 +1261,12 @@ export class AgentRunnerService implements OnModuleInit {
           provider: resolved.provider, modelId: resolved.modelId, model: resolved.raw,
           turn: usageTurns, usage: u, totals: JSON.parse(JSON.stringify(runUsageTotals)), emittedAt: Date.now(),
         });
+        const maxTokensPerTask = Number(
+          process.env.PI_HIVE_MAX_TOKENS_PER_TASK || (agent.is_ephemeral ? 800_000 : 1_200_000),
+        );
+        if (maxTokensPerTask > 0 && runUsageTotals.totalTokens >= maxTokensPerTask) {
+          triggerDoomLoop(`Presupuesto de tokens agotado (${runUsageTotals.totalTokens.toLocaleString()}/${maxTokensPerTask.toLocaleString()} tokens en una sola tarea). Corte preventivo para evitar consumo descontrolado.`);
+        }
       };
 
       const classifyToolName = (name: string): 'memory' | 'filesystem' | 'shell' | 'delegation' | 'other' => {
@@ -1323,7 +1329,11 @@ export class AgentRunnerService implements OnModuleInit {
         if (toolName && source === 'tool_execution_start') {
           const maxToolCallsPerTurn = Number(
             process.env.PI_HIVE_MAX_TOOL_CALLS_PER_TURN ||
-            ((agent.coordination_profile === 'CHIEF' || agent.coordination_profile === 'ORCHESTRATOR') ? 20 : 120),
+            ((agent.coordination_profile === 'CHIEF' || agent.coordination_profile === 'ORCHESTRATOR')
+              ? 20
+              : agent.is_ephemeral
+                ? 25
+                : 35),
           );
           if (maxToolCallsPerTurn > 0 && toolCallsUnique >= maxToolCallsPerTurn) {
             triggerDoomLoop(`Presupuesto de herramientas agotado (${toolCallsUnique}/${maxToolCallsPerTurn} llamadas en un solo turno sin cerrar la tarea). Escala al orquestador para evitar desvío o consumo excesivo de tokens.`);
@@ -1349,20 +1359,20 @@ export class AgentRunnerService implements OnModuleInit {
             if (isReadOnlyShellInspection) {
               sourceInspectionDetours += 1;
               if (sourceInspectionDetours === 3) {
-                const warningMsg = '⚠️ Estás usando bash para inspección pasiva; usa las herramientas read/grep/find/ls en su lugar. En 5 comandos pasivos más se abortará el turno por doom_loop.';
+                const warningMsg = '⚠️ Estás usando bash para inspección pasiva; usa las herramientas read/grep/find/ls en su lugar. En 2 comandos pasivos más se abortará el turno por doom_loop.';
                 this.trace.record({
                   runId,
                   agentId: agent.id,
                   eventType: 'passive_shell_warning',
                   taskId: task.id,
                   workspaceId,
-                  eventData: { count: sourceInspectionDetours, limit: 8, commandPreview: cmdStr.slice(0, 160) },
+                  eventData: { count: sourceInspectionDetours, limit: 5, commandPreview: cmdStr.slice(0, 160) },
                 }).catch(() => {});
                 if (typeof (session as any)?.steer === 'function') {
                   Promise.resolve((session as any).steer(warningMsg)).catch(() => {});
                 }
               }
-              if (sourceInspectionDetours >= 8) {
+              if (sourceInspectionDetours >= 5) {
                 triggerDoomLoop(`Desvío detectado: ${sourceInspectionDetours} comandos consecutivos de inspección pasiva vía shell sin avanzar en la tarea. Escala al orquestador o usa el CLI/herramientas dedicadas.`);
                 return;
               }
@@ -1519,8 +1529,8 @@ export class AgentRunnerService implements OnModuleInit {
         settledAborted = false;
         markRunActivity('prompt_send');
         const idleMs = Number(process.env.PI_HIVE_TURN_IDLE_MS || 120_000); // 2 min no stream/lifecycle activity when idle
-        const toolStallMs = Number(process.env.PI_HIVE_TOOL_STALL_MS || 600_000); // 10 min max for a single hung tool call
-        const hardMaxMs = Number(process.env.PI_HIVE_TURN_HARD_MAX_MS || 2_700_000); // 45 min absolute safety ceiling for healthy long runs
+        const toolStallMs = Number(process.env.PI_HIVE_TOOL_STALL_MS || 300_000); // 5 min max for a single hung tool call
+        const hardMaxMs = Number(process.env.PI_HIVE_TURN_HARD_MAX_MS || 600_000); // 10 min absolute safety ceiling per turn
         const promptStartedAt = Date.now();
         let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
         let timeoutResolve: ((v: string) => void) | null = null;
@@ -2026,6 +2036,13 @@ export class AgentRunnerService implements OnModuleInit {
             }
           }
         }
+        // When CHIEF finishes a root request / final callback without delegating further,
+        // cancel any stale/orphaned subtasks of that root and archive completed ephemeral workers (preserving traces for audit).
+        if (agent.role === 'CHIEF' && !delegatedThisRun && workspaceId) {
+          const closedRootId = Number((task as any).root_task_id ?? task.id);
+          this.cascadeCancelRootSubtasks(workspaceId, closedRootId, task.id).catch(() => {});
+          this.cleanupWorkspaceEphemerals(workspaceId).catch(() => {});
+        }
       });
     } catch (error: any) {
       console.error(`Error running agent ${agent.id}:`, error);
@@ -2189,6 +2206,80 @@ export class AgentRunnerService implements OnModuleInit {
         try { await this.refreshSystemPrompt(a.id); } catch {}
       }
     } catch (e) { console.warn('[AgentRunner] refreshWorkspaceSystemPrompts failed', e); }
+  }
+
+  async cancelTaskById(taskId: number, reason = 'api_stop'): Promise<{ ok: boolean; status: string; stoppedAgentId?: string }> {
+    const task = await this.taskQueueRepository.get(taskId);
+    if (!task) return { ok: false, status: 'not_found' };
+    const agentId = task.receiver_agent_id;
+    let stoppedAgentId: string | undefined;
+    if (agentId && this.currentTaskByAgent.get(agentId) === taskId) {
+      await this.stopAgent(agentId, { reason, notifySender: false }).catch(() => {});
+      stoppedAgentId = agentId;
+    } else if (task.status === 'PENDING' || task.status === 'PROCESSING') {
+      task.status = 'STOPPED' as any;
+      (task as any).response = `⏹️ Tarea #${taskId} cancelada (${reason}).`;
+      await this.taskQueueRepository.update(task);
+      if (agentId) {
+        const q = this.pendingByAgent.get(agentId) || [];
+        this.pendingByAgent.set(agentId, q.filter((t) => Number(t.id) !== Number(taskId)));
+      }
+    }
+    return { ok: true, status: 'STOPPED', stoppedAgentId };
+  }
+
+  async cascadeCancelRootSubtasks(workspaceId: string, rootTaskId: number, excludeTaskId?: number): Promise<{ cancelled: number }> {
+    let cancelled = 0;
+    try {
+      const all = await this.taskQueueRepository.getAll();
+      const activeSubtasks = all.filter((t: any) => {
+        if (t.workspace_id !== workspaceId) return false;
+        if (excludeTaskId && Number(t.id) === Number(excludeTaskId)) return false;
+        if (t.status !== 'PENDING' && t.status !== 'PROCESSING') return false;
+        const matchesRoot = Number(t.root_task_id) === Number(rootTaskId) || Number(t.parent_task_id) === Number(rootTaskId);
+        const isOrphanDirectToWorker = t.sender_agent_id === 'user' && t.root_task_id == null && t.receiver_agent_id && !String(t.receiver_agent_id).startsWith('chief-');
+        return matchesRoot || isOrphanDirectToWorker;
+      });
+      for (const st of activeSubtasks) {
+        await this.cancelTaskById(Number(st.id), `root_closed:#${rootTaskId}`).catch(() => {});
+        cancelled++;
+      }
+      if (cancelled > 0) {
+        console.log(`[AgentRunner] cascadeCancelRootSubtasks workspace=${workspaceId} root=#${rootTaskId} cancelled=${cancelled}`);
+      }
+    } catch (e) {
+      console.warn('[AgentRunner] cascadeCancelRootSubtasks failed', e);
+    }
+    return { cancelled };
+  }
+
+  async cleanupWorkspaceEphemerals(workspaceId: string): Promise<{ ok: boolean; archived: number; skippedBusy: number }> {
+    let archived = 0;
+    let skippedBusy = 0;
+    try {
+      const agents = await this.agentRepository.getAll();
+      const ephemerals = agents.filter(
+        (a: any) => a.workspace_id === workspaceId && a.is_ephemeral === true && !a.archived_at,
+      );
+      const now = new Date();
+      for (const a of ephemerals) {
+        const busy = this.processingAgents.has(a.id) || this.currentTaskByAgent.has(a.id) || a.status === AgentStatus.WORKING;
+        if (busy) {
+          skippedBusy++;
+          continue;
+        }
+        (a as any).archived_at = now;
+        a.status = AgentStatus.IDLE;
+        await this.agentRepository.update(a);
+        archived++;
+      }
+      if (archived > 0) {
+        console.log(`[AgentRunner] cleanupWorkspaceEphemerals workspace=${workspaceId} archived=${archived} skippedBusy=${skippedBusy}`);
+      }
+    } catch (e) {
+      console.warn('[AgentRunner] cleanupWorkspaceEphemerals failed', e);
+    }
+    return { ok: true, archived, skippedBusy };
   }
 
   async stopWorkspaceAgents(workspaceId: string): Promise<{ ok: boolean; stopped: number }> {
