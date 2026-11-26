@@ -115,6 +115,13 @@ export class PromptBuilderService {
       } catch {
         ephemeralPolicyBlock = '';
       }
+    } else if ((agent as any).is_ephemeral) {
+      try {
+        const discipline = String(this.prompts.ephemeralExecutionDisciplineContent || '').trim();
+        if (discipline) ephemeralPolicyBlock = `\n${discipline}`;
+      } catch {
+        ephemeralPolicyBlock = '';
+      }
     }
 
     const wsPrompt = (workspace as any)?.workspace_prompt?.trim()

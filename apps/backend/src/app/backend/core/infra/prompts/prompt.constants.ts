@@ -6,6 +6,7 @@ export const PROMPT_FILES = {
   WORKER_COORDINATION: 'worker-coordination.md',
   MEMORY_EXPLORATION: 'memory-exploration.md',
   EPHEMERAL_DELEGATION_POLICY: 'coordination/ephemeral-delegation-policy.md',
+  EPHEMERAL_EXECUTION_DISCIPLINE: 'coordination/ephemeral-execution-discipline.md',
 } as const;
 
 export const PROMPT_IDS = {

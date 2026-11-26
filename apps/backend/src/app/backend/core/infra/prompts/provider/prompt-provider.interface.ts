@@ -7,4 +7,5 @@ export interface IPromptProvider {
   getWorkerCoordination(): string;
   getMemoryExploration(): string;
   getEphemeralDelegationPolicy(): string;
+  getEphemeralExecutionDiscipline(): string;
 }

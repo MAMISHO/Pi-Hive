@@ -13,6 +13,7 @@ export class PromptCatalogService {
   get workerCoordinationContent(): string { return this.provider.getWorkerCoordination(); }
   get memoryExplorationContent(): string { return this.provider.getMemoryExploration(); }
   get ephemeralDelegationPolicyContent(): string { return this.provider.getEphemeralDelegationPolicy(); }
+  get ephemeralExecutionDisciplineContent(): string { return this.provider.getEphemeralExecutionDiscipline(); }
 
   renderChief(template: string, teamRoster: string): string {
     return (template || this.chiefDefaultContent).replace('{{TEAM_ROSTER}}', teamRoster);
