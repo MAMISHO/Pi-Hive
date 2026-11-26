@@ -301,25 +301,88 @@ export class AgentController {
   @Get(':id') async findOne(@Param('id') id: string) { return this.decorate(await this.agentRepository.get(id)); }
 
   @Put(':id')
-  async update(@Param('id') id: string, @Body() agentData: IAgent): Promise<any> {
+  async update(@Param('id') id: string, @Body() agentData: Partial<IAgent>): Promise<any> {
     const all = await this.agentRepository.getAll();
-    const existing = all.find((a:any)=>a.id===id);
-    console.log(`[agents][PUT] id=${id} exists=${!!existing} incomingName=${(agentData as any).nickname || (agentData as any).name} incomingArchived=${(agentData as any).archived_at ?? 'n/a'} existingArchived=${(existing as any)?.archived_at ?? null}`);
-    if (existing?.workspace_id) {
-      const used = new Set(all.filter((a:any)=>a.workspace_id===existing.workspace_id && a.id!==id && !a.archived_at).map((a:any)=>a.color).filter(Boolean));
-      if (!agentData.color || used.has(agentData.color)) agentData.color = randomColor(used);
+    const existing = all.find((a: any) => a.id === id);
+    console.log(`[agents][PUT] id=${id} exists=${!!existing} incomingName=${(agentData as any)?.nickname || (agentData as any)?.name} incomingArchived=${(agentData as any)?.archived_at ?? 'n/a'} existingArchived=${(existing as any)?.archived_at ?? null}`);
+    if (!existing) {
+      return null;
     }
-    const incomingLevel = (agentData as any).thinkingLevel ?? (existing as any)?.thinkingLevel ?? 'low';
-    (agentData as any).thinkingLevel = incomingLevel;
-    (agentData as any).task_state = { ...((existing as any)?.task_state || {}), ...((agentData as any).task_state || {}), thinkingLevel: incomingLevel };
-    // preserve archived_at unless explicitly provided
-    if ((agentData as any).archived_at === undefined) (agentData as any).archived_at = (existing as any)?.archived_at ?? null;
-    if (!Object.prototype.hasOwnProperty.call(agentData as any, 'memory_enabled')) {
-      (agentData as any).memory_enabled = (existing as any)?.memory_enabled ?? null;
+
+    const incoming: Record<string, any> = agentData && typeof agentData === 'object' ? { ...agentData } : {};
+    delete incoming.id;
+
+    // Only apply explicitly defined fields so partial payloads never clobber omitted properties
+    const definedIncoming: Record<string, any> = {};
+    for (const [k, v] of Object.entries(incoming)) {
+      if (v !== undefined) definedIncoming[k] = v;
+    }
+
+    const merged: IAgent = {
+      ...(existing as any),
+      ...definedIncoming,
+      id,
+    };
+
+    const wsId = merged.workspace_id;
+    if (wsId) {
+      const used = new Set(
+        all
+          .filter((a: any) => a.workspace_id === wsId && a.id !== id && !a.archived_at)
+          .map((a: any) => a.color)
+          .filter(Boolean),
+      );
+      if (!merged.color || used.has(merged.color)) {
+        merged.color = randomColor(used);
+      }
+    }
+
+    const hasTopLevelThinking = Object.prototype.hasOwnProperty.call(definedIncoming, 'thinkingLevel');
+    const hasTaskStateThinking =
+      definedIncoming.task_state &&
+      typeof definedIncoming.task_state === 'object' &&
+      Object.prototype.hasOwnProperty.call(definedIncoming.task_state, 'thinkingLevel') &&
+      definedIncoming.task_state.thinkingLevel !== undefined;
+
+    const incomingLevel = hasTopLevelThinking
+      ? definedIncoming.thinkingLevel
+      : hasTaskStateThinking
+        ? definedIncoming.task_state.thinkingLevel
+        : (existing as any)?.thinkingLevel ?? (existing as any)?.task_state?.thinkingLevel ?? 'low';
+
+    merged.thinkingLevel = incomingLevel;
+
+    const existingTaskState =
+      existing.task_state && typeof existing.task_state === 'object' ? existing.task_state : {};
+    if (Object.prototype.hasOwnProperty.call(definedIncoming, 'task_state')) {
+      if (definedIncoming.task_state === null) {
+        merged.task_state = { thinkingLevel: incomingLevel };
+      } else if (typeof definedIncoming.task_state === 'object') {
+        merged.task_state = {
+          ...existingTaskState,
+          ...definedIncoming.task_state,
+          thinkingLevel: incomingLevel,
+        };
+      }
     } else {
-      (agentData as any).memory_enabled = (agentData as any).memory_enabled == null ? null : (agentData as any).memory_enabled === true;
+      merged.task_state = {
+        ...existingTaskState,
+        thinkingLevel: incomingLevel,
+      };
     }
-    await this.agentRepository.update({ ...agentData, id } as any);
+
+    // preserve archived_at unless explicitly provided
+    if (!Object.prototype.hasOwnProperty.call(definedIncoming, 'archived_at')) {
+      (merged as any).archived_at = (existing as any)?.archived_at ?? null;
+    }
+    if (!Object.prototype.hasOwnProperty.call(definedIncoming, 'memory_enabled')) {
+      (merged as any).memory_enabled = (existing as any)?.memory_enabled ?? null;
+    } else {
+      (merged as any).memory_enabled =
+        definedIncoming.memory_enabled == null ? null : definedIncoming.memory_enabled === true;
+    }
+
+    await this.agentRepository.update(merged);
     const saved = await this.agentRepository.get(id);
     console.log(`[agents][PUT] id=${id} saved archived_at=${(saved as any)?.archived_at ?? null} name=${(saved as any)?.nickname}`);
     agentEventEmitter.emit('agent:thinking-level:changed', { agentId: id, thinkingLevel: incomingLevel });

@@ -32,8 +32,8 @@ import { Subscription } from 'rxjs';
           @for (e of log; track $index) {
             @if (e.kind === 'thinking') {
               <div class="log-entry thinking" [class.collapsed]="thinkingCollapsed">
-                <div class="entry-label think">thinking</div>
-                <pre class="thinking-content">{{ compactVal(e.text, 4000) }}</pre>
+                <div class="entry-label think" style="cursor:pointer" (click)="thinkingCollapsed = !thinkingCollapsed">{{ thinkingCollapsed ? '▸' : '▾' }} thinking</div>
+                <pre class="thinking-content">{{ formatThinking(e.text) }}</pre>
               </div>
             } @else if (e.kind === 'text') {
               <div class="log-entry output">
@@ -137,6 +137,26 @@ export class LiveConsoleComponent implements OnInit, OnDestroy {
     } catch {
       return this.compactVal(args, 400) + summary;
     }
+  }
+  formatThinking(v: any): string {
+    const raw = typeof v === 'string' ? v : this.compactVal(v, 4000);
+    const lines = raw.replace(/\r\n/g, '\n').split('\n');
+    const isToolTrace = (l: string) => /^\s*\[Antigravity tool(?:\s+update)?:\s*[^\]]+\]\s*$/i.test(l);
+    const readable = lines.filter(l => !isToolTrace(l)).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    if (readable) return this.compactVal(readable, 4000);
+    const formatted = lines
+      .map(l => l.trim())
+      .filter(Boolean)
+      .map(l => {
+        const mTool = l.match(/^\[Antigravity tool:\s*(.+?)\s*(?:—|-)\s*(.+?)\]$/i);
+        if (mTool) return `⚙ ${mTool[1]} (${mTool[2]})`;
+        const mUpd = l.match(/^\[Antigravity tool update:\s*(.+?)\s*(?:—|-)\s*(.+?)\]$/i);
+        if (mUpd) return `• tool ${mUpd[2]}`;
+        return l;
+      })
+      .join('\n')
+      .trim();
+    return this.compactVal(formatted || raw, 4000);
   }
   private tryJson(s: string): any { try { return JSON.parse(s); } catch { return s; } }
   private compactVal(v: any, max = 120): string {

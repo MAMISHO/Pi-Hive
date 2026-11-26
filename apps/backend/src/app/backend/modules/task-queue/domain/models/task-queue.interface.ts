@@ -2,6 +2,7 @@ import { TaskStatus } from './task-status.enum.js';
 
 export interface ITaskQueue {
   id: number;
+  workspace_id?: string | null;
   sender_agent_id: string;
   receiver_agent_id: string;
   payload: string;

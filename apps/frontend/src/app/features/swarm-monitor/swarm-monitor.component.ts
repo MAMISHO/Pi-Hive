@@ -70,8 +70,10 @@ import { effortFull, effortShort, normalizeEffort } from '../../core/utils/think
                       @for (child of displayChildren(ev); track child.id ?? child.toolCallId ?? $index) {
                         <div class="group-child" [class.kind-thinking]="child.kind==='thinking'" [class.kind-tool]="child.kind!=='thinking'">
                           @if (child.kind === 'thinking') {
-                            <div class="inline-title">Razonamiento</div>
-                            <pre class="ev-body">{{ thinkingText(child.content) }}</pre>
+                            <details class="collapsible-item thinking-details" open>
+                              <summary>Razonamiento · {{ thinkingSummary(child.content) }}</summary>
+                              <pre class="ev-body thinking-body">{{ thinkingText(child.content) }}</pre>
+                            </details>
                           } @else {
                             <div class="inline-title">{{ toolEventTitle(child) }}</div>
                             <pre class="ev-body tool-body">{{ toolText(child.content) }}</pre>
@@ -82,10 +84,10 @@ import { effortFull, effortShort, normalizeEffort } from '../../core/utils/think
                   }
                 </details>
               } @else if (ev.kind === 'thinking') {
-                <div class="inline-event thinking-event">
-                  <div class="inline-title">Razonamiento</div>
-                  <pre class="ev-body">{{ thinkingText(ev.content) }}</pre>
-                </div>
+                <details class="collapsible-item thinking-details" open>
+                  <summary>Razonamiento · {{ thinkingSummary(ev.content) }}</summary>
+                  <pre class="ev-body thinking-body">{{ thinkingText(ev.content) }}</pre>
+                </details>
               } @else if (ev.kind === 'tool_group' || ev.kind === 'tool_call' || ev.kind === 'tool_result') {
                 <div class="inline-event tool-event">
                   <div class="inline-title">{{ toolEventTitle(ev) }}</div>
@@ -821,8 +823,37 @@ export class SwarmMonitorComponent implements OnInit, OnDestroy, AfterViewInit {
     });
   }
 
-  thinkingSummary(c: any): string { const o = this.tryParse(c); if (o?.summary) return String(o.summary) + (String(o.text || '').length > 80 ? '…' : ''); const t = o?.text || String(c || ''); return (t.replace(/\s+/g, ' ').trim().slice(0, 80) || 'Thinking') + (t.length > 80 ? '…' : ''); }
-  thinkingText(c: any): string { const o = this.tryParse(c); return o?.text || String(c || ''); }
+  private cleanThinkingRaw(raw: string): string {
+    const text = String(raw || '').replace(/\r\n/g, '\n');
+    const lines = text.split('\n');
+    const isToolTrace = (l: string) => /^\s*\[Antigravity tool(?:\s+update)?:\s*[^\]]+\]\s*$/i.test(l);
+    const readable = lines.filter(l => !isToolTrace(l)).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    if (readable) return readable;
+    // Fallback: format tool-trace-only thinking cleanly instead of raw brackets
+    const formatted = lines
+      .map(l => l.trim())
+      .filter(Boolean)
+      .map(l => {
+        const mTool = l.match(/^\[Antigravity tool:\s*(.+?)\s*(?:—|-)\s*(.+?)\]$/i);
+        if (mTool) return `⚙ ${mTool[1]} (${mTool[2]})`;
+        const mUpd = l.match(/^\[Antigravity tool update:\s*(.+?)\s*(?:—|-)\s*(.+?)\]$/i);
+        if (mUpd) return `• tool ${mUpd[2]}`;
+        return l;
+      })
+      .join('\n')
+      .trim();
+    return formatted || '(sin texto de razonamiento)';
+  }
+  thinkingSummary(c: any): string {
+    const clean = this.thinkingText(c).replace(/\s+/g, ' ').trim();
+    if (!clean) return 'Razonamiento';
+    return clean.slice(0, 88) + (clean.length > 88 ? '…' : '');
+  }
+  thinkingText(c: any): string {
+    const o = (c && typeof c === 'object') ? c : this.tryParse(c);
+    const raw = (o && typeof o === 'object') ? (o.text || o.summary || '') : String(c || '');
+    return this.cleanThinkingRaw(raw);
+  }
   toolSummary(c: any): string { const o = this.tryParse(c); if (o?.toolName) return `${o.toolName} (${o.phase || 'call'})`; const t = String(c || ''); try { const j = JSON.parse(t); if (j.tool || j.toolName) return `${j.tool || j.toolName}`; } catch {} return t.replace(/\s+/g, ' ').trim().slice(0, 80) || 'Tool call'; }
   displayChildren(ev: any): any[] {
     const children = ev?.children || [];

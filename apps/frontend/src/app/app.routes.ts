@@ -10,6 +10,7 @@ export const routes: Routes = [
     { path: 'memory-timeline', loadComponent: () => import('./features/memory-timeline/memory-timeline.component').then(m => m.MemoryTimelineComponent) },
     { path: 'human-in-the-loop', loadComponent: () => import('./features/human-in-the-loop/human-in-the-loop.component').then(m => m.HumanInTheLoopComponent) },
     { path: 'consumption', loadComponent: () => import('./features/consumption/consumption.component').then(m => m.ConsumptionComponent) },
+    { path: 'wizard', loadComponent: () => import('./features/wizard/presentation/wizard-page.component').then(m => m.WizardPageComponent) },
   ]},
   // Legacy routes (redirected in layout/app to active workspace when available)
   { path: '', component: HiveLayoutComponent, children: [
@@ -17,5 +18,6 @@ export const routes: Routes = [
     { path: 'memory-timeline', loadComponent: () => import('./features/memory-timeline/memory-timeline.component').then(m => m.MemoryTimelineComponent) },
     { path: 'human-in-the-loop', loadComponent: () => import('./features/human-in-the-loop/human-in-the-loop.component').then(m => m.HumanInTheLoopComponent) },
     { path: 'consumption', loadComponent: () => import('./features/consumption/consumption.component').then(m => m.ConsumptionComponent) },
+    { path: 'wizard', loadComponent: () => import('./features/wizard/presentation/wizard-page.component').then(m => m.WizardPageComponent) },
   ]},
 ];

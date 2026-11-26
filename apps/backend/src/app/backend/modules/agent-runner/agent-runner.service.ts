@@ -23,7 +23,8 @@ import { NexoPalaceMemoryService } from '../memory-mcp/nexo-palace-memory.servic
 import { buildReceiverScopedInstruction } from './delegation-instruction.js';
 import { detectCopyPasteInstruction } from './delegation-instruction-guard.js';
 import { explicitlyRequestsAgent } from './delegation-plan-validation.js';
-import { allowedToolsForTaskFlow, buildPlannerRoster, canPlanDelegation, explicitRecipientFromRequest, formatDelegationProgressSummary, selectCallbackInstruction } from './delegation-runtime-policy.js';
+import { allowedToolsForTaskFlow, buildActiveRootGoalBlock, buildPlannerRoster, canPlanDelegation, explicitRecipientFromRequest, formatDelegationProgressSummary, selectCallbackInstruction } from './delegation-runtime-policy.js';
+import { spawnEphemeralWorker, ephemeralFanInCoordinator, type ThinkingLevel } from './ephemeral-worker.js';
 import { taskEventEmitter } from '../task-queue/infra/persistence/sequalize/entities/task-queue.schema.js';
 import { AgentStatus } from '../agent/domain/models/agent-status.enum.js';
 import { AgentSessionHistoryEntity } from '../session-history/infra/persistence/sequalize/entities/agent-session-history.schema.js';
@@ -238,7 +239,7 @@ export class AgentRunnerService implements OnModuleInit {
   }
 
   private isCallbackFlow(task: any): boolean {
-    return task?.task_flow === 'delegation_result' || task?.task_flow === 'delegation_progress';
+    return task?.task_flow === 'delegation_result' || task?.task_flow === 'delegation_progress' || task?.task_flow === 'delegation_failed';
   }
 
   private async isCallbackAtUserRoot(task: ITaskQueue, agentId: string): Promise<boolean> {
@@ -346,6 +347,7 @@ export class AgentRunnerService implements OnModuleInit {
     let finalized = false;
     let sessionForToolLoopAbort: any = null;
     let extensionSessionStarted = false;
+    let shouldArchiveEphemeral = false;
     const finalizeOnce = async (fn: () => Promise<void>) => { if (finalized) return; finalized = true; await fn(); };
     try {
       if ((task as any).task_flow === 'delegation_progress') {
@@ -643,6 +645,102 @@ export class AgentRunnerService implements OnModuleInit {
         },
       });
 
+      const spawnEphemeralWorkerTool = defineTool({
+        name: 'spawn_ephemeral_worker',
+        label: 'Spawn Ephemeral Worker',
+        description: 'Crea un worker efímero aislado (sesión por tarea, se archiva al terminar) y le encola una tarea asíncrona. Por defecto hereda tu proveedor, modelo y thinking_level; opcionalmente puedes sobrescribirlos (p.ej. para delegar a un modelo económico). Al terminar, recibirás automáticamente un [DELEGATION RESULT]. NO esperes/pollees; termina tu turno.',
+        parameters: Type.Object({
+          name: Type.String({ description: 'Nombre o etiqueta de rol del worker efímero (p.ej. "Reviewer", "RefactorWorker")' }),
+          instruction: Type.String({ description: 'Brief/instrucción autocontenida de la tarea a ejecutar por el worker efímero' }),
+          system_prompt: Type.Optional(Type.String({ description: 'Instrucciones de rol/sistema opcionales para el worker efímero' })),
+          allowed_tools: Type.Optional(Type.Array(Type.String(), { description: 'Lista opcional de tools permitidas (por defecto tools atómicas de ejecución)' })),
+          provider: Type.Optional(Type.String({ description: 'Proveedor de modelo opcional (si se omite, hereda el del agente invocador)' })),
+          model: Type.Optional(Type.String({ description: 'ID de modelo opcional (o "provider/modelId"; si se omite, hereda el del agente invocador)' })),
+          thinking_level: Type.Optional(Type.Union([
+            Type.Literal('off'),
+            Type.Literal('minimal'),
+            Type.Literal('low'),
+            Type.Literal('medium'),
+            Type.Literal('high'),
+            Type.Literal('xhigh'),
+            Type.Literal('max'),
+          ], { description: 'Nivel de razonamiento opcional (si se omite, hereda el del agente invocador)' })),
+        }),
+        async execute(_toolCallId, params) {
+          const flowNow = (task as any).task_flow || 'direct';
+          if (flowNow === 'delegation_progress') {
+            return { content: [{ type: 'text' as const, text: 'Callback [DELEGATION PROGRESS] (state=PROGRESS, request en curso): espera el [DELEGATION RESULT] final antes de lanzar workers efímeros.' }], details: { taskId: 0, blocked: true } } as any;
+          }
+          try {
+            const effectivePlanRef = activePlanRef != null ? activePlanRef : ((task as any).plan_ref ?? null);
+            const rootTaskIdVal = originCtx?.rootTaskId ? Number(originCtx.rootTaskId) : Number(task.id);
+            const originForHeader = originCtx?.origin;
+            const originTag = originForHeader ? `${originForHeader.nickname}${originForHeader.role ? `(${originForHeader.role})` : ''}` : undefined;
+            const rootTag = originCtx?.rootTaskId ? `origin=#${originCtx.rootTaskId}` : `origin=#${task.id}`;
+            const reqTag = originCtx?.requestId ? `request=#${originCtx.requestId}` : `request=#${task.id}`;
+
+            const spawned = await spawnEphemeralWorker(
+              {
+                name: params.name,
+                instruction: params.instruction,
+                system_prompt: params.system_prompt,
+                allowed_tools: params.allowed_tools,
+                provider: params.provider,
+                model: params.model,
+                thinking_level: params.thinking_level as ThinkingLevel | undefined,
+              },
+              {
+                callerAgent: agent,
+                parentTask: task,
+                workspaceId,
+                rootTaskId: rootTaskIdVal,
+                parentDepth,
+                parentDepthPath,
+                planRef: effectivePlanRef,
+                originRequestEventId: currentRequestEventId,
+                originTag,
+                reqTag,
+                rootTag,
+                agentRepository,
+                taskQueueRepository,
+              },
+            );
+            delegatedThisRun = true;
+            delegatedProgressSummary = formatDelegationProgressSummary(spawned.ephemeralAgent.nickname, Number(spawned.task.id));
+            traceService.record({
+              ...runCtx,
+              eventType: 'ephemeral_worker_spawned',
+              eventData: {
+                ephemeralAgentId: spawned.ephemeralAgent.id,
+                nickname: spawned.ephemeralAgent.nickname,
+                taskId: spawned.task.id,
+                model: spawned.resolvedModel,
+                thinkingLevel: spawned.resolvedThinkingLevel,
+              },
+            }).catch(() => {});
+            return {
+              content: [{
+                type: 'text' as const,
+                text: `Spawned ephemeral worker "${spawned.ephemeralAgent.nickname}" (id=${spawned.ephemeralAgent.id}, model=${spawned.resolvedModel || 'inherited'}, thinking=${spawned.resolvedThinkingLevel}) and enqueued task ${spawned.task.id}. Recibirás un [DELEGATION RESULT] — NO esperes/pollees; completa tu turno y continúa cuando llegue.`,
+              }],
+              details: {
+                agentId: spawned.ephemeralAgent.id,
+                nickname: spawned.ephemeralAgent.nickname,
+                taskId: Number(spawned.task.id),
+                model: spawned.resolvedModel,
+                thinkingLevel: spawned.resolvedThinkingLevel,
+              },
+            };
+          } catch (err: any) {
+            return {
+              content: [{ type: 'text' as const, text: `Error al lanzar worker efímero: ${String(err?.message || err)}` }],
+              details: { taskId: 0, blocked: true },
+            } as any;
+          }
+        },
+      });
+
+      const runAbortersRef = this.runAborters;
       const planDelegationTool = defineTool({
         name: 'plan_delegation',
         label: 'Plan Delegation',
@@ -685,7 +783,7 @@ export class AgentRunnerService implements OnModuleInit {
               ? 'user (solicitante, NO es agente del roster)'
               : (sender?.nickname ? `${sender.nickname}${sender.role ? ` (${sender.role})` : ''} (solicitante, NO es agente del roster)` : 'solicitante (NO es agente del roster)');
             let externalAbort = false;
-            const abortWatcher = (this.runAborters.get(agent.id)?.promise || new Promise<string>(() => {})).then(() => { externalAbort = true; return { ok: false, reason: 'planner_aborted', reason_detail: 'run_aborted', schema: null, nodes: [], parada: null, plannerMs: 0 } as any; });
+            const abortWatcher = (runAbortersRef.get(agent.id)?.promise || new Promise<string>(() => {})).then(() => { externalAbort = true; return { ok: false, reason: 'planner_aborted', reason_detail: 'run_aborted', schema: null, nodes: [], parada: null, plannerMs: 0 } as any; });
             const res = await Promise.race([
               delegationPlannerService.planOneShot({
                 model: agentModel,
@@ -695,8 +793,8 @@ export class AgentRunnerService implements OnModuleInit {
                 plannerNickname: agent.nickname,
                 requesterLabel,
                 cwd,
-                idleTimeoutMs: 45_000,
-                hardMaxMs: 300_000,
+                idleTimeoutMs: 20_000,
+                hardMaxMs: 25_000,
               }),
               abortWatcher,
             ]) as any;
@@ -757,7 +855,28 @@ export class AgentRunnerService implements OnModuleInit {
         },
       });
 
-      const isDelegationResult = (task as any).task_flow === 'delegation_result';
+      const taskFlowNow = (task as any).task_flow || 'direct';
+      if (!agent.is_ephemeral && taskFlowNow === 'direct') {
+        const currentRootTaskId = Number((task as any).root_task_id ?? task.id);
+        const prevRootTaskIdRaw = (agent as any).task_state?.lastRootTaskId;
+        const prevRootTaskId = prevRootTaskIdRaw != null ? Number(prevRootTaskIdRaw) : null;
+        if (prevRootTaskId !== currentRootTaskId) {
+          agent.current_session_id = null;
+          this.systemPromptInjected.delete(agent.id);
+          agent.task_state = { ...((agent as any).task_state || {}), lastRootTaskId: currentRootTaskId };
+          await this.agentRepository.update(agent).catch(() => {});
+          this.trace.record({
+            runId,
+            agentId: agent.id,
+            eventType: 'session_rotated_per_root_task',
+            taskId: task.id,
+            workspaceId,
+            eventData: { prevRootTaskId, currentRootTaskId },
+          }).catch(() => {});
+        }
+      }
+
+      const isDelegationResult = (task as any).task_flow === 'delegation_result' || (task as any).task_flow === 'delegation_failed';
       const isDelegationProgress = (task as any).task_flow === 'delegation_progress';
       const isDelegationCallback = isDelegationResult || isDelegationProgress;
       const sessionPolicy = (agent as any).session_policy || 'reuse_in_chain';
@@ -880,7 +999,7 @@ export class AgentRunnerService implements OnModuleInit {
       const continueIntent = isResumed && !isDelegationCallback && !!this.systemPromptInjected.has(agent.id) && !systemChanged
         && typeof (this.promptBuilder as any).isContinuationIntent === 'function'
         && (this.promptBuilder as any).isContinuationIntent(task.payload);
-      const promptText = await this.promptBuilder.build({
+      let promptText = await this.promptBuilder.build({
         agent,
         taskPayload: task.payload,
         team: availableAgents,
@@ -902,6 +1021,27 @@ export class AgentRunnerService implements OnModuleInit {
         isRootUserCallback: callbackAtUserRoot,
         isRootFinalCallback,
       });
+      const agentProfile = (agent as any).coordination_profile || agent.role;
+      const isCoordinatorForRootGoal =
+        agent.role === 'CHIEF' ||
+        agentProfile === 'CHIEF' ||
+        agentProfile === 'ORCHESTRATOR' ||
+        agentProfile === 'DOMAIN_SUPERVISOR';
+      if (isCoordinatorForRootGoal && (task as any).task_flow === 'delegation_result') {
+        const explicitRootId = (task as any).root_task_id != null ? Number((task as any).root_task_id) : null;
+        const fallbackRootId = originCtx?.rootTaskId != null && Number(originCtx.rootTaskId) !== Number(task.id)
+          ? Number(originCtx.rootTaskId)
+          : null;
+        const rootGoalTaskId = explicitRootId || fallbackRootId;
+        if (rootGoalTaskId && Number.isFinite(rootGoalTaskId) && rootGoalTaskId > 0) {
+          const rootTaskRecord = await taskQueueRepository.get(rootGoalTaskId).catch(() => null);
+          const rootGoalPayload = String(rootTaskRecord?.payload ?? originCtx?.origin?.rootUserPayload ?? '').trim();
+          if (rootGoalPayload) {
+            const activeRootGoalBlock = buildActiveRootGoalBlock(rootGoalTaskId, rootGoalPayload);
+            promptText = `${activeRootGoalBlock}\n\n${promptText}`;
+          }
+        }
+      }
       const promptSections = {
         system: String(systemPrompt || ''),
         turn: promptText,
@@ -972,7 +1112,7 @@ export class AgentRunnerService implements OnModuleInit {
       // Expose all Pi tools (built-in + custom + configured MCP/extensions) to every agent/session.
       const planningAllowed = canPlanDelegation({ flow: flowForTools, planState: activePlan?.state, explicitlyAddressedRecipient: !!explicitChiefRecipient });
       const sessionTools = allowedToolsForTaskFlow(flowForTools, agent.role, planningAllowed, terminalWorkerResult, agent as any);
-      const customTools = [delegateTaskTool, planDelegationTool];
+      const customTools = [delegateTaskTool, planDelegationTool, spawnEphemeralWorkerTool];
       this.trace.record({ runId, agentId: agent.id, eventType: 'session_tools_configured', taskId: task.id, workspaceId,
         eventData: { taskFlow: flowForTools, role: agent.role, tools: sessionTools, customTools: customTools.map((tool: any) => tool.name), planningAllowed, activePlanState: activePlan?.state ?? null, terminalWorkerResult, memoryEffective } }).catch(() => {});
       const sessionOpts: any = { sessionManager, cwd, tools: sessionTools,
@@ -1002,12 +1142,16 @@ export class AgentRunnerService implements OnModuleInit {
           const needsActivation = !mcpToolsActivated || force;
           if (needsActivation) {
             // The Pi SDK allowlist set at session creation (_allowedTools from opts.tools) blocks
-            // direct MCP tools from activation (_isActivatable), so they never reach the model even
-            // when registered by extensions. Clear the allowlist and activate the full registered set
-            // so every Pi/MCP tool is exposed to the agent session/model.
+            // direct MCP tools from activation (_isActivatable). When unlocking MCP tools, preserve
+            // the agent's explicit allowed_tools restrictions (e.g. Chief restricted to delegation tools)
+            // while allowing all configured MCP/memory tools (mcp__*, memory_*).
+            const allowedExplicit = Array.isArray(sessionTools) ? new Set(sessionTools) : null;
+            const targetTools = allowedExplicit
+              ? allNames.filter((name) => allowedExplicit.has(name) || /^mcp__/i.test(name) || /^memory_/i.test(name))
+              : allNames;
             try { if ('_allowedTools' in session) (session as any)._allowedTools = undefined; } catch {}
-            if (typeof (session as any)._setActiveTools === 'function') (session as any)._setActiveTools(allNames);
-            else if (typeof (session as any).setActiveToolsByName === 'function') (session as any).setActiveToolsByName(allNames);
+            if (typeof (session as any)._setActiveTools === 'function') (session as any)._setActiveTools(targetTools);
+            else if (typeof (session as any).setActiveToolsByName === 'function') (session as any).setActiveToolsByName(targetTools);
             mcpToolsActivated = true;
           }
           const activeTools: string[] = typeof (session as any).getActiveToolNames === 'function' ? (session as any).getActiveToolNames() : allNames;
@@ -1125,7 +1269,7 @@ export class AgentRunnerService implements OnModuleInit {
         if (/memory_(query|trace|status|path|map|drift|record_decision)$/i.test(n) || /^mcp__.*__memory_(query|trace|status|path|map|drift|record_decision)$/i.test(n)) return 'memory';
         if (['read', 'write', 'edit', 'grep', 'find', 'ls'].includes(n)) return 'filesystem';
         if (['bash', 'shell', 'exec', 'execute'].includes(n)) return 'shell';
-        if (['delegate_task', 'plan_delegation'].includes(n)) return 'delegation';
+        if (['delegate_task', 'plan_delegation', 'spawn_ephemeral_worker'].includes(n)) return 'delegation';
         return 'other';
       };
       const toolCallKeys = new Set<string>();
@@ -1139,7 +1283,29 @@ export class AgentRunnerService implements OnModuleInit {
       let firstExplorationTool: { name: string | null; category: 'memory' | 'filesystem' | 'shell' | 'delegation' | 'other' | 'none' | 'unknown'; source: string } | null = null;
       let memoryResultState: 'not_used' | 'returned' | 'empty' | 'error' = 'not_used';
       const toolNamesSeen = new Set<string>();
-      const noteToolCall = (toolNameRaw: any, source: string, toolCallId?: any) => {
+      // Stuckness / Doom-Loop Detector (Claude Code / OpenHands pattern):
+      // Detects actual lack of progress (repeated identical calls, consecutive errors, or repeated identical errors)
+      // instead of relying on a short blind wall-clock timeout that kills healthy long-running tasks.
+      let doomLoopReason: string | null = null;
+      let activeAbortTrigger: ((reason: string) => void) | null = null;
+      let consecutiveToolErrors = 0;
+      let sourceInspectionDetours = 0;
+      const recentCallSignatures: string[] = [];
+      const recentErrorSignatures: string[] = [];
+      const normalizeSig = (val: any, maxLen = 200) => {
+        try {
+          const raw = typeof val === 'string' ? val : JSON.stringify(val ?? '');
+          return raw.replace(/\s+/g, ' ').trim().slice(0, maxLen);
+        } catch {
+          return String(val ?? '').slice(0, maxLen);
+        }
+      };
+      const triggerDoomLoop = (reason: string) => {
+        if (doomLoopReason) return;
+        doomLoopReason = reason;
+        if (activeAbortTrigger) activeAbortTrigger('loop_detected');
+      };
+      const noteToolCall = (toolNameRaw: any, source: string, toolCallId?: any, args?: any) => {
         const toolName = String(toolNameRaw || '').trim();
         if (toolName) toolNamesSeen.add(toolName);
         const callId = String(toolCallId || '').trim();
@@ -1153,11 +1319,92 @@ export class AgentRunnerService implements OnModuleInit {
         if (!firstExplorationTool && (category === 'memory' || category === 'filesystem' || category === 'shell')) {
           firstExplorationTool = { name: toolName || null, category: toolName ? category : 'unknown', source };
         }
+        // Check repeated identical tool calls (same tool + same normalized args) and max tool budget per turn
+        if (toolName && source === 'tool_execution_start') {
+          const maxToolCallsPerTurn = Number(
+            process.env.PI_HIVE_MAX_TOOL_CALLS_PER_TURN ||
+            ((agent.coordination_profile === 'CHIEF' || agent.coordination_profile === 'ORCHESTRATOR') ? 20 : 120),
+          );
+          if (maxToolCallsPerTurn > 0 && toolCallsUnique >= maxToolCallsPerTurn) {
+            triggerDoomLoop(`Presupuesto de herramientas agotado (${toolCallsUnique}/${maxToolCallsPerTurn} llamadas en un solo turno sin cerrar la tarea). Escala al orquestador para evitar desvío o consumo excesivo de tokens.`);
+            return;
+          }
+          // Reset passive-shell detour counter whenever the agent makes real progress with write/edit/delegation tools
+          if (
+            toolName === 'write' ||
+            toolName === 'edit' ||
+            toolName === 'delegate_task' ||
+            toolName === 'spawn_ephemeral_worker'
+          ) {
+            sourceInspectionDetours = 0;
+          }
+          // Generic guard against repetitive read-only shell inspection loops (cat/grep/sed/git show/node -e readFileSync without progress)
+          if (toolName === 'bash') {
+            const cmdStr = String(args?.command || '');
+            const isReadOnlyShellInspection =
+              (/^\s*(cat|head|tail|sed|wc|grep|rg|find|ls)\b/i.test(cmdStr) && !/[>|&;]/.test(cmdStr)) ||
+              /^\s*git\s+(show|log|diff|grep)\b/i.test(cmdStr) ||
+              (/^\s*node\s+-e\b/i.test(cmdStr) && /readFileSync/i.test(cmdStr) && !/writeFileSync|mkdirSync|renameSync|unlinkSync/i.test(cmdStr)) ||
+              (/^\s*python3?\s+-c\b/i.test(cmdStr) && /\bopen\s*\(/i.test(cmdStr) && !/["']w["']|write\s*\(|unlink|rmtree|makedirs/i.test(cmdStr));
+            if (isReadOnlyShellInspection) {
+              sourceInspectionDetours += 1;
+              if (sourceInspectionDetours === 3) {
+                const warningMsg = '⚠️ Estás usando bash para inspección pasiva; usa las herramientas read/grep/find/ls en su lugar. En 5 comandos pasivos más se abortará el turno por doom_loop.';
+                this.trace.record({
+                  runId,
+                  agentId: agent.id,
+                  eventType: 'passive_shell_warning',
+                  taskId: task.id,
+                  workspaceId,
+                  eventData: { count: sourceInspectionDetours, limit: 8, commandPreview: cmdStr.slice(0, 160) },
+                }).catch(() => {});
+                if (typeof (session as any)?.steer === 'function') {
+                  Promise.resolve((session as any).steer(warningMsg)).catch(() => {});
+                }
+              }
+              if (sourceInspectionDetours >= 8) {
+                triggerDoomLoop(`Desvío detectado: ${sourceInspectionDetours} comandos consecutivos de inspección pasiva vía shell sin avanzar en la tarea. Escala al orquestador o usa el CLI/herramientas dedicadas.`);
+                return;
+              }
+            } else {
+              sourceInspectionDetours = 0;
+            }
+          }
+          const callSig = `${toolName}::${normalizeSig(args, 240)}`;
+          recentCallSignatures.push(callSig);
+          if (recentCallSignatures.length > 12) recentCallSignatures.shift();
+          let consecutiveSame = 0;
+          for (let i = recentCallSignatures.length - 1; i >= 0; i--) {
+            if (recentCallSignatures[i] === callSig) consecutiveSame++;
+            else break;
+          }
+          const windowSame = recentCallSignatures.filter((s) => s === callSig).length;
+          if (consecutiveSame >= 4) {
+            triggerDoomLoop(`Bucle detectado: la misma llamada a "${toolName}" se repitió ${consecutiveSame} veces consecutivas sin progreso.`);
+          } else if (windowSame >= 6) {
+            triggerDoomLoop(`Bucle detectado: la misma llamada a "${toolName}" se repitió ${windowSame} veces en las últimas 12 ejecuciones.`);
+          }
+        }
       };
       const noteToolResult = (toolNameRaw: any, isError: boolean, resultSummary: string) => {
         toolResultCount += 1;
-        if (isError) toolErrorCount += 1;
         const toolName = String(toolNameRaw || '').trim();
+        if (isError) {
+          toolErrorCount += 1;
+          consecutiveToolErrors += 1;
+          const errSig = `${toolName || 'tool'}::${normalizeSig(resultSummary, 160)}`;
+          recentErrorSignatures.push(errSig);
+          if (recentErrorSignatures.length > 10) recentErrorSignatures.shift();
+          const sameErrCount = recentErrorSignatures.filter((s) => s === errSig).length;
+          if (consecutiveToolErrors >= 6) {
+            triggerDoomLoop(`Errores consecutivos sin resolver: ${consecutiveToolErrors} fallos seguidos de herramientas (último en "${toolName || 'tool'}").`);
+          } else if (sameErrCount >= 4) {
+            triggerDoomLoop(`Error repetido sin resolver: "${toolName || 'tool'}" falló ${sameErrCount} veces con el mismo error.`);
+          }
+        } else {
+          // Reset consecutive error counter on any successful tool execution
+          consecutiveToolErrors = 0;
+        }
         const category = classifyToolName(toolName);
         if (category === 'memory') {
           if (isError) memoryResultState = 'error';
@@ -1237,13 +1484,23 @@ export class AgentRunnerService implements OnModuleInit {
         if (event.type === 'message_update' && event.assistantMessageEvent) {
           const ame = event.assistantMessageEvent;
           if (ame.type === 'text_delta' && ame.delta) { if (discardStreamingEvents) return; flushThinking().catch(() => {}); assistantText += ame.delta; agentEventEmitter.emit('agent:stream:text', { agentId: agent.id, workspaceId, taskId: task.id, runId, seq: ++seq, delta: ame.delta, kind: 'text', emittedAt: Date.now() }); this.trace.textOutput(runId, agent.id, workspaceId, task.id, ame.delta.length).catch(() => {}); }
-          if (ame.type === 'thinking_delta' && ame.delta) { if (discardStreamingEvents) return; thinkBuf += ame.delta; agentEventEmitter.emit('agent:stream:text', { agentId: agent.id, workspaceId, taskId: task.id, runId, seq: ++seq, delta: ame.delta, kind: 'thinking', emittedAt: Date.now() }); this.trace.thinking(runId, agent.id, workspaceId, task.id, ame.delta.length).catch(() => {}); }
+          if (ame.type === 'thinking_delta' && ame.delta) {
+            if (discardStreamingEvents) return;
+            thinkBuf += ame.delta;
+            // Guard against native ACP shell/file tool bypass on orchestration-only agents (e.g. CHIEF without bash/edit/write)
+            const allowsShellOrWrite = Array.isArray(sessionTools) && (sessionTools.includes('bash') || sessionTools.includes('edit') || sessionTools.includes('write'));
+            if (!allowsShellOrWrite && /\[Antigravity tool:\s*(?!pi-bridge_pi_(?:delegate_task|plan_delegation|memory_)|memory_)[^\]]*(?:node\s+-e|bash|sh\s|rm\s|cat\s|sed\s|grep\s|writeFileSync|fs\.)/i.test(ame.delta)) {
+              triggerDoomLoop('Violación de aislamiento ACP: el orquestador intentó ejecutar comandos nativos de shell/archivo fuera de sus permisos (solo se permite delegar y consultar memoria).');
+            }
+            agentEventEmitter.emit('agent:stream:text', { agentId: agent.id, workspaceId, taskId: task.id, runId, seq: ++seq, delta: ame.delta, kind: 'thinking', emittedAt: Date.now() });
+            this.trace.thinking(runId, agent.id, workspaceId, task.id, ame.delta.length).catch(() => {});
+          }
           if (ame.type === 'toolcall_start') { const tc = ame.toolCall || {}; if (discardStreamingEvents) return; flushThinking().catch(() => {}); this.trace.toolCall(runId, agent.id, workspaceId, task.id, String(tc.name || ''), JSON.stringify(tc.arguments||'')).catch(() => {}); agentEventEmitter.emit('agent:stream:tool', { agentId: agent.id, workspaceId, taskId: task.id, runId, seq: ++seq, phase: 'start', toolName: tc.name, toolCallId: tc.id, args: tc.arguments, emittedAt: Date.now() }); saveToolEvent('start', { toolName: tc.name, toolCallId: tc.id, args: tc.arguments }).catch(() => {}); }
           if (ame.type === 'toolcall_end') { const tc = ame.toolCall || {}; if (discardStreamingEvents) return; agentEventEmitter.emit('agent:stream:tool', { agentId: agent.id, workspaceId, taskId: task.id, runId, seq: ++seq, phase: 'call', toolName: tc.name, toolCallId: tc.id, args: tc.arguments, emittedAt: Date.now() }); saveToolEvent('call', { toolName: tc.name, toolCallId: tc.id, args: tc.arguments }).catch(() => {}); }
           if (ame.error) { runError = String(ame.error?.message || ame.error); lastErrorMessage = runError; }
         }
         if (event.type === 'text_delta' && event.delta) { if (discardStreamingEvents) return; flushThinking().catch(() => {}); assistantText += event.delta; agentEventEmitter.emit('agent:stream:text', { agentId: agent.id, workspaceId, taskId: task.id, runId, seq: ++seq, delta: event.delta, kind: 'text', emittedAt: Date.now() }); }
-        if (event.type === 'tool_execution_start') { if (discardStreamingEvents) return; activeToolExecutions++; toolCallsTotal++; flushThinking().catch(() => {}); noteToolCall(event.toolName, 'tool_execution_start', event.toolCallId); const s = JSON.stringify({ tool: event.toolName, args: event.args }); this.trace.toolCall(runId, agent.id, workspaceId, task.id, String(event.toolName||''), s).catch(() => {}); agentEventEmitter.emit('agent:stream:tool', { agentId: agent.id, workspaceId, taskId: task.id, runId, seq: ++seq, phase: 'start', toolName: event.toolName, toolCallId: event.toolCallId, args: event.args, emittedAt: Date.now() }); saveToolEvent('start', { toolName: event.toolName, toolCallId: event.toolCallId, args: event.args }).catch(() => {}); }
+        if (event.type === 'tool_execution_start') { if (discardStreamingEvents) return; activeToolExecutions++; toolCallsTotal++; flushThinking().catch(() => {}); noteToolCall(event.toolName, 'tool_execution_start', event.toolCallId, event.args); const s = JSON.stringify({ tool: event.toolName, args: event.args }); this.trace.toolCall(runId, agent.id, workspaceId, task.id, String(event.toolName||''), s).catch(() => {}); agentEventEmitter.emit('agent:stream:tool', { agentId: agent.id, workspaceId, taskId: task.id, runId, seq: ++seq, phase: 'start', toolName: event.toolName, toolCallId: event.toolCallId, args: event.args, emittedAt: Date.now() }); saveToolEvent('start', { toolName: event.toolName, toolCallId: event.toolCallId, args: event.args }).catch(() => {}); }
         if (event.type === 'tool_execution_end') { if (discardStreamingEvents || shouldSkipToolExecEnd(event.toolCallId)) return; activeToolExecutions = Math.max(0, activeToolExecutions - 1); markRunActivity('tool_execution_end'); const resultSummaryFull = toResultSummary(event.result); noteToolResult(event.toolName, !!event.isError, resultSummaryFull); this.trace.toolResult(runId, agent.id, workspaceId, task.id, String(event.toolName||''), !!event.isError, resultSummaryFull.length).catch(() => {}); agentEventEmitter.emit('agent:stream:tool', { agentId: agent.id, workspaceId, taskId: task.id, runId, seq: ++seq, phase: event.isError ? 'error' : 'end', toolName: event.toolName, toolCallId: event.toolCallId, resultSummary: event.isError ? resultSummaryFull.slice(0, 300) : undefined, emittedAt: Date.now() }); saveToolEvent(event.isError ? 'error' : 'end', { toolName: event.toolName, toolCallId: event.toolCallId, resultSummary: resultSummaryFull, isError: !!event.isError }).catch(() => {}); }
         if (event.type === 'tool_call' && event.toolName) { if (discardStreamingEvents) return; flushThinking().catch(() => {}); const s = JSON.stringify({ tool: event.toolName, args: event.args }); this.trace.toolCall(runId, agent.id, workspaceId, task.id, String(event.toolName||''), s).catch(() => {}); agentEventEmitter.emit('agent:stream:tool', { agentId: agent.id, workspaceId, taskId: task.id, runId, seq: ++seq, phase: 'call', toolName: event.toolName, toolCallId: event.toolCallId, args: event.args, emittedAt: Date.now() }); saveToolEvent('call', { toolName: event.toolName, toolCallId: event.toolCallId, args: event.args }).catch(() => {}); }
         if (event.type === 'agent_end') { willRetry = !!event.willRetry; pickAssistantMeta(event); flushThinking().catch(() => {}); }
@@ -1261,19 +1518,25 @@ export class AgentRunnerService implements OnModuleInit {
         willRetry = false;
         settledAborted = false;
         markRunActivity('prompt_send');
-        const idleMs = 120_000; // no progress (stream/tool/lifecycle) for 2 min
-        const hardMaxMs = 600_000; // absolute cap 10 min per prompt
+        const idleMs = Number(process.env.PI_HIVE_TURN_IDLE_MS || 120_000); // 2 min no stream/lifecycle activity when idle
+        const toolStallMs = Number(process.env.PI_HIVE_TOOL_STALL_MS || 600_000); // 10 min max for a single hung tool call
+        const hardMaxMs = Number(process.env.PI_HIVE_TURN_HARD_MAX_MS || 2_700_000); // 45 min absolute safety ceiling for healthy long runs
         const promptStartedAt = Date.now();
         let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
         let timeoutResolve: ((v: string) => void) | null = null;
         const timeoutPromise = new Promise<string>((resolve) => {
           timeoutResolve = resolve;
+          activeAbortTrigger = (reason: string) => {
+            if (turnTimedOut) return;
+            turnTimedOut = reason as any;
+            resolve(reason);
+          };
           const tick = () => {
             if (turnTimedOut) return;
             const now = Date.now();
             if (now - promptStartedAt >= hardMaxMs) { turnTimedOut = 'max'; resolve('timeout_max'); return; }
-            const idleRef = activeToolExecutions > 0 ? now : lastActivityAt;
-            if (activeToolExecutions === 0 && now - idleRef >= idleMs) { turnTimedOut = 'idle'; resolve('timeout_idle'); return; }
+            if (activeToolExecutions > 0 && now - lastActivityAt >= toolStallMs) { turnTimedOut = 'tool_stall' as any; resolve('timeout_tool_stall'); return; }
+            if (activeToolExecutions === 0 && now - lastActivityAt >= idleMs) { turnTimedOut = 'idle'; resolve('timeout_idle'); return; }
             timeoutHandle = setTimeout(tick, 1000);
           };
           timeoutHandle = setTimeout(tick, 1000);
@@ -1292,19 +1555,28 @@ export class AgentRunnerService implements OnModuleInit {
         } finally {
           if (timeoutHandle) clearTimeout(timeoutHandle);
           timeoutResolve = null;
+          activeAbortTrigger = null;
         }
-        if (outcome === 'timeout_idle' || outcome === 'timeout_max' || outcome === 'aborted' || String(outcome).startsWith('aborted:')) {
-          const isTimeout = outcome === 'timeout_idle' || outcome === 'timeout_max';
+        if (outcome === 'timeout_idle' || outcome === 'timeout_max' || outcome === 'timeout_tool_stall' || outcome === 'loop_detected' || outcome === 'aborted' || String(outcome).startsWith('aborted:')) {
+          const isTimeout = outcome === 'timeout_idle' || outcome === 'timeout_max' || outcome === 'timeout_tool_stall';
+          const isLoop = outcome === 'loop_detected';
           try { await session.abort?.(); } catch {}
           // let promptPromise settle to avoid unhandled rejection paths
           promptPromise.catch(() => {});
-          if (isTimeout) {
-            const kind = outcome === 'timeout_idle' ? 'idle' : 'max';
+          if (isLoop) {
+            lastStopReason = 'doom_loop';
+            const elapsedMs = Date.now() - promptStartedAt;
+            runError = runError || doomLoopReason || 'Bucle o errores repetidos detectados sin progreso.';
+            this.trace.record({ runId, agentId: agent.id, eventType: 'turn_doom_loop', taskId: task.id, workspaceId, eventData: { reason: runError, elapsedMs, toolCallsTotal, toolErrorCount, consecutiveToolErrors } }).catch(() => {});
+            agentEventEmitter.emit('agent:run:error', { agentId: agent.id, workspaceId, taskId: task.id, runId, code: 'turn_doom_loop', message: runError, emittedAt: Date.now() });
+            console.warn(`[AgentRunner] doom loop detected task=${task.id} run=${runId}: ${runError}`);
+          } else if (isTimeout) {
+            const kind = outcome === 'timeout_idle' ? 'idle' : (outcome === 'timeout_tool_stall' ? 'tool_stall' : 'max');
             lastStopReason = `timeout_${kind}`;
             const idleForMs = Date.now() - lastActivityAt;
             const elapsedMs = Date.now() - promptStartedAt;
             runError = runError || `Turno sin progreso (${kind}): sin actividad ${Math.round(idleForMs / 1000)}s (último evento: ${lastActivityType}), transcurridos ${Math.round(elapsedMs / 1000)}s`;
-            this.trace.record({ runId, agentId: agent.id, eventType: `turn_timeout_${kind}`, taskId: task.id, workspaceId, eventData: { kind, idleMs, hardMaxMs, idleForMs, elapsedMs, lastActivityType, lastObservedRunEvent } }).catch(() => {});
+            this.trace.record({ runId, agentId: agent.id, eventType: `turn_timeout_${kind}`, taskId: task.id, workspaceId, eventData: { kind, idleMs, toolStallMs, hardMaxMs, idleForMs, elapsedMs, lastActivityType, lastObservedRunEvent } }).catch(() => {});
             agentEventEmitter.emit('agent:run:error', { agentId: agent.id, workspaceId, taskId: task.id, runId, code: `turn_timeout_${kind}`, message: runError, emittedAt: Date.now() });
             console.warn(`[AgentRunner] turn timeout ${kind} task=${task.id} run=${runId} idleForMs=${idleForMs} last=${lastActivityType}`);
           } else {
@@ -1317,7 +1589,8 @@ export class AgentRunnerService implements OnModuleInit {
 
       await runPromptOnce(promptText);
       let text = assistantText.trim();
-      stopped = !this.activeSessions.has(agent.id) || settledAborted;
+      // Only treat settledAborted as a user stop when NOT triggered by our own timeout / doom-loop abort.
+      stopped = !this.activeSessions.has(agent.id) || (settledAborted && !turnTimedOut);
       // Guard: model exhausted output (stopReason=length) with no actionable result and no delegation -> 1 concise nudge retry
       if (!stopped && !turnTimedOut && !runError && !lastErrorMessage && lastStopReason !== 'error' && lastStopReason === 'length' && !text && !delegatedThisRun) {
         retryNudged = true;
@@ -1332,7 +1605,7 @@ export class AgentRunnerService implements OnModuleInit {
           agent, taskPayload: task.payload, isDelegationResult, isRootUserCallback: callbackAtUserRoot, isRootFinalCallback, callbackContext: (task as any).callback_context ?? null,
         }));
         text = assistantText.trim();
-        stopped = !this.activeSessions.has(agent.id) || settledAborted;
+        stopped = !this.activeSessions.has(agent.id) || (settledAborted && !turnTimedOut);
       }
       console.log(`[AgentRunner] prompt finished task=${task.id} run=${runId} stopReason=${lastStopReason} err=${runError || lastErrorMessage || ''} aborted=${settledAborted} retry=${willRetry} nudged=${retryNudged} delegated=${delegatedThisRun}`);
       this.activeSessions.delete(agent.id);
@@ -1382,12 +1655,74 @@ export class AgentRunnerService implements OnModuleInit {
 
       await finalizeOnce(async () => {
         const durationMs = Date.now() - startedAt;
+        // Notify and wake up the immediate delegator when a delegated task halts due to timeout, doom-loop, or error.
+        const notifyDelegatorOnFailure = async (failureCode: string, failureMessage: string) => {
+          const delegatorId = String(task.sender_agent_id || '').trim();
+          if (!delegatorId || delegatorId === 'user' || delegatorId === agent.id) return;
+          // CRITICAL: Never bounce a delegation_failed callback back to the sender of a callback
+          // (prevents infinite ping-pong loops when both sides fail due to quota/errors).
+          const currentFlow = String((task as any).task_flow || '').trim();
+          if (
+            (task as any).parent_task_callback === true ||
+            currentFlow === 'delegation_failed' ||
+            currentFlow === 'delegation_result' ||
+            currentFlow === 'delegation_progress'
+          ) {
+            return;
+          }
+          try {
+            const failDepth = Math.max(0, Number((task as any).depth ?? 0));
+            const failPath = String((task as any).depth_path || `${task.id}`);
+            const failSummary = `${String(failureMessage || '').slice(0, 800)}`;
+            let failPayload = `[DELEGATION FAILED from ${agent.nickname} | state=FAILED | reason=${failureCode} | task=#${task.id} | parent=#${(task as any).parent_task_id ?? '-'} | depth=${failDepth}]\n${failSummary}\n\nAcción sugerida: evalúa el error/bucle y decide si reintentar con instrucciones ajustadas, cambiar estrategia o escalar al usuario.`;
+            let taskFlowForFail = 'delegation_failed';
+            if (agent.is_ephemeral && (task as any).parent_task_id) {
+              const fanIn = ephemeralFanInCoordinator.recordOutcome(Number((task as any).parent_task_id), {
+                childTaskId: Number(task.id),
+                agentNickname: agent.nickname,
+                status: 'FAILED',
+                summary: `[${failureCode}] ${failSummary}`,
+              });
+              if (fanIn.batched && !fanIn.ready) {
+                this.trace.record({ runId, agentId: agent.id, eventType: 'ephemeral_fanin_buffered', taskId: task.id, workspaceId, eventData: { parentTaskId: (task as any).parent_task_id, status: 'FAILED', completed: fanIn.completedCount, failed: fanIn.failedCount, total: fanIn.total } }).catch(() => {});
+                return;
+              }
+              if (fanIn.batched && fanIn.consolidatedPayload) {
+                failPayload = fanIn.consolidatedPayload;
+                taskFlowForFail = fanIn.completedCount > 0 ? 'delegation_result' : 'delegation_failed';
+              }
+            }
+            await this.taskQueueRepository.add({
+              sender_agent_id: agent.id,
+              receiver_agent_id: delegatorId,
+              payload: failPayload,
+              status: 'PENDING' as any,
+              parent_task_id: task.id,
+              workspace_id: workspaceId,
+              task_flow: taskFlowForFail,
+              depth: failDepth,
+              depth_path: `${failPath}/failed`,
+              parent_task_callback: true,
+              callback_final: true,
+              callback_context: (task as any).callback_context ?? task.payload,
+              plan_ref: (task as any).plan_ref ?? null,
+              root_task_id: Number((task as any).root_task_id ?? task.id),
+              sequence_no: Number((task as any).sequence_no || 0) + 1,
+              origin_request_event_id: currentRequestEventId,
+              created_at: new Date(),
+            } as any);
+            this.trace.record({ runId, agentId: agent.id, eventType: 'delegation_failed_enqueued', taskId: task.id, workspaceId, eventData: { to: delegatorId, failureCode, depth: failDepth } }).catch(() => {});
+          } catch (cbErr) {
+            console.error(`[AgentRunner] failed to notify delegator=${delegatorId} for task=${task.id}:`, cbErr);
+          }
+        };
         if (forcedToolLoopStop) {
           const message = `⚠️ ${forcedToolLoopStop}`;
           task.status = 'HOLD' as any;
           (task as any).response = message;
           await this.taskQueueRepository.update(task);
           await this.saveChatEvent(workspaceId, agent.id, task, 'OUTBOUND', 'response', message, groupId, { currentRequestEventId }).catch(() => {});
+          await notifyDelegatorOnFailure('delegation_tool_loop_stopped', message);
           recordRunUsage('delegation_tool_loop_stopped');
           this.trace.close(runId, agent.id, workspaceId, task.id, 'delegation_tool_loop_stopped', lastStopReason || undefined, durationMs, false).catch(() => {});
           return;
@@ -1410,10 +1745,16 @@ export class AgentRunnerService implements OnModuleInit {
 
         const finalErr = runError || lastErrorMessage || (lastStopReason === 'error' ? 'assistant error' : null);
         if (finalErr) {
+          if (lastStopReason === 'timeout_idle' || lastStopReason === 'doom_loop') {
+            agent.current_session_id = null;
+            this.systemPromptInjected.delete(agent.id);
+            await this.agentRepository.update(agent).catch(() => {});
+          }
           task.status = 'HOLD' as any;
           (task as any).response = `⚠️ Error de ejecución: ${String(finalErr).slice(0, 600)}`;
           await this.taskQueueRepository.update(task);
           await this.saveChatEvent(workspaceId, agent.id, task, 'OUTBOUND', 'response', (task as any).response, groupId, { currentRequestEventId }).catch(() => {});
+          await notifyDelegatorOnFailure(lastStopReason || 'prompt_failed', (task as any).response);
           recordRunUsage('error');
           this.trace.error(runId, agent.id, workspaceId, task.id, 'prompt_failed', String(finalErr)).catch(() => {});
           this.trace.close(runId, agent.id, workspaceId, task.id, 'error', lastStopReason || undefined, durationMs, false).catch(() => {});
@@ -1431,6 +1772,7 @@ export class AgentRunnerService implements OnModuleInit {
           (task as any).response = msg;
           await this.taskQueueRepository.update(task);
           await this.saveChatEvent(workspaceId, agent.id, task, 'OUTBOUND', 'response', msg, groupId, { currentRequestEventId }).catch(() => {});
+          await notifyDelegatorOnFailure('output_length_no_action', msg);
           recordRunUsage('output_length_no_action');
           this.trace.error(runId, agent.id, workspaceId, task.id, 'output_length_exhausted_no_action', JSON.stringify({ stopReason: lastStopReason, delegatedThisRun, toolCallsTotal, nudged: retryNudged })).catch(() => {});
           this.trace.close(runId, agent.id, workspaceId, task.id, 'output_length_no_action', lastStopReason || undefined, durationMs, false).catch(() => {});
@@ -1575,7 +1917,7 @@ export class AgentRunnerService implements OnModuleInit {
                     callback_final: true,
                     callback_context: selectCallbackInstruction(origin, task),
                     plan_ref: cbPlanRef,
-                    root_task_id: Number(origin?.id ?? task.id),
+                    root_task_id: Number((origin as any)?.root_task_id ?? (task as any).root_task_id ?? origin?.id ?? task.id),
                     sequence_no: Number((task as any).sequence_no || 0) + 1,
                     evidence_json: evidenceMeta ? JSON.stringify(evidenceMeta) : null,
                     origin_request_event_id: currentRequestEventId,
@@ -1587,29 +1929,19 @@ export class AgentRunnerService implements OnModuleInit {
                 this.trace.record({ runId, agentId: agent.id, eventType: 'delegation_result_consumed', taskId: task.id, workspaceId, eventData: { returnedTo: targetSender || 'closed' } }).catch(() => {});
               }
             } else {
-              // delegated further while consuming; intermediate progress must bubble UP to origin delegator (F3), never down to leaf
+              // delegated further while consuming; record telemetry only (do not wake origin delegator with an LLM task)
               if (targetSender && targetSender !== 'user') {
                 const key = `${workspaceId}|${targetSender}|${origin?.id ?? task.id}|delegation_progress|0`;
                 if (shouldEnqueueCallback(key)) {
                   const cbPlanRef = await resolvePlanRefForCallback(origin || task);
-                  await this.taskQueueRepository.add({
-                    sender_agent_id: agent.id,
-                    receiver_agent_id: targetSender,
-                    payload: `[DELEGATION PROGRESS from ${agent.nickname} | state=PROGRESS(intermedio,no-final) | task=#${task.id} | request=#${origin?.id ?? task.id} | origin=#${origin?.id ?? task.id} | parent=#${(task as any).parent_task_id ?? '-'} | depth=${originDepth} | branch=${originPath}/progress]\n${progressText}`,
-                    status: 'PENDING' as any,
-                    parent_task_id: task.id,
-                    workspace_id: workspaceId,
-                    task_flow: 'delegation_progress',
-                    depth: originDepth,
-                    depth_path: `${originPath}/progress`,
-                    parent_task_callback: true,
-                    callback_final: false,
-                    callback_context: selectCallbackInstruction(origin, task),
-                    plan_ref: cbPlanRef,
-                    origin_request_event_id: currentRequestEventId,
-                    created_at: new Date(),
-                  } as any);
-                  this.trace.record({ runId, agentId: agent.id, eventType: 'delegation_progress_enqueued', taskId: task.id, workspaceId, eventData: { to: targetSender, depth: originDepth, plan_ref: cbPlanRef } }).catch(() => {});
+                  this.trace.record({
+                    runId,
+                    agentId: agent.id,
+                    eventType: 'delegation_progress_emitted',
+                    taskId: task.id,
+                    workspaceId,
+                    eventData: { to: targetSender, depth: originDepth, plan_ref: cbPlanRef, summary: progressText.slice(0, 400) },
+                  }).catch(() => {});
                 }
               }
               this.trace.record({ runId, agentId: agent.id, eventType: 'delegation_waiting_subchain', taskId: task.id, workspaceId, eventData: { depth: (task as any).depth ?? 0 } }).catch(() => {});
@@ -1635,51 +1967,61 @@ export class AgentRunnerService implements OnModuleInit {
                   } catch {}
                 }
 
-                await this.taskQueueRepository.add({
-                  sender_agent_id: agent.id,
-                  receiver_agent_id: task.sender_agent_id,
-                  payload: `[DELEGATION RESULT from ${agent.nickname} | state=FINAL | task=#${task.id} | request=#${task.id} | origin=#${task.id} | parent=#${(task as any).parent_task_id ?? '-'} | depth=${cbDepth} | branch=${parentDepthPath}/result]\n${finalDirectResponse}`,
-                  status: 'PENDING' as any,
-                  parent_task_id: task.id,
-                  workspace_id: workspaceId,
-                  task_flow: 'delegation_result',
-                  depth: cbDepth,
-                  depth_path: `${parentDepthPath}/result`,
-                  parent_task_callback: true,
-                  callback_final: true,
-                  callback_context: (task as any).callback_context ?? task.payload,
-                  plan_ref: cbPlanRef,
-                  root_task_id: Number(task.id),
-                  sequence_no: Number((task as any).sequence_no || 0) + 1,
-                  evidence_json: directEvidenceMeta ? JSON.stringify(directEvidenceMeta) : null,
-                  origin_request_event_id: currentRequestEventId,
-                  created_at: new Date(),
-                } as any);
-                this.trace.record({ runId, agentId: agent.id, eventType: 'delegation_result_final_enqueued', taskId: task.id, workspaceId, eventData: { to: task.sender_agent_id, depth: cbDepth, plan_ref: cbPlanRef } }).catch(() => {});
+                let directCallbackPayload = `[DELEGATION RESULT from ${agent.nickname} | state=FINAL | task=#${task.id} | request=#${task.id} | origin=#${task.id} | parent=#${(task as any).parent_task_id ?? '-'} | depth=${cbDepth} | branch=${parentDepthPath}/result]\n${finalDirectResponse}`;
+                let skipDirectCallbackForFanIn = false;
+                if (agent.is_ephemeral && (task as any).parent_task_id) {
+                  const fanIn = ephemeralFanInCoordinator.recordOutcome(Number((task as any).parent_task_id), {
+                    childTaskId: Number(task.id),
+                    agentNickname: agent.nickname,
+                    status: 'COMPLETED',
+                    summary: finalDirectResponse,
+                  });
+                  if (fanIn.batched && !fanIn.ready) {
+                    skipDirectCallbackForFanIn = true;
+                    this.trace.record({ runId, agentId: agent.id, eventType: 'ephemeral_fanin_buffered', taskId: task.id, workspaceId, eventData: { parentTaskId: (task as any).parent_task_id, status: 'COMPLETED', completed: fanIn.completedCount, failed: fanIn.failedCount, total: fanIn.total } }).catch(() => {});
+                  } else if (fanIn.batched && fanIn.consolidatedPayload) {
+                    directCallbackPayload = fanIn.consolidatedPayload;
+                  }
+                }
+
+                if (!skipDirectCallbackForFanIn) {
+                  await this.taskQueueRepository.add({
+                    sender_agent_id: agent.id,
+                    receiver_agent_id: task.sender_agent_id,
+                    payload: directCallbackPayload,
+                    status: 'PENDING' as any,
+                    parent_task_id: task.id,
+                    workspace_id: workspaceId,
+                    task_flow: 'delegation_result',
+                    depth: cbDepth,
+                    depth_path: `${parentDepthPath}/result`,
+                    parent_task_callback: true,
+                    callback_final: true,
+                    callback_context: (task as any).callback_context ?? task.payload,
+                    plan_ref: cbPlanRef,
+                    root_task_id: Number((task as any).root_task_id ?? task.id),
+                    sequence_no: Number((task as any).sequence_no || 0) + 1,
+                    evidence_json: directEvidenceMeta ? JSON.stringify(directEvidenceMeta) : null,
+                    origin_request_event_id: currentRequestEventId,
+                    created_at: new Date(),
+                  } as any);
+                  this.trace.record({ runId, agentId: agent.id, eventType: 'delegation_result_final_enqueued', taskId: task.id, workspaceId, eventData: { to: task.sender_agent_id, depth: cbDepth, plan_ref: cbPlanRef } }).catch(() => {});
+                }
+                if (agent.is_ephemeral) shouldArchiveEphemeral = true;
               }
             } else {
-              // delegated during this turn: send intermediate progress (wakes delegator) but not final
+              // delegated during this turn: record telemetry only (do not wake delegator with an LLM task)
               const key = `${workspaceId}|${task.sender_agent_id}|${task.id}|delegation_progress|0|direct`;
               if (shouldEnqueueCallback(key)) {
                 const cbPlanRef = await resolvePlanRefForCallback(task);
-                await this.taskQueueRepository.add({
-                  sender_agent_id: agent.id,
-                  receiver_agent_id: task.sender_agent_id,
-                  payload: `[DELEGATION PROGRESS from ${agent.nickname} | state=PROGRESS(intermedio,no-final) | task=#${task.id} | request=#${task.id} | origin=#${task.id} | parent=#${(task as any).parent_task_id ?? '-'} | depth=${cbDepth} | branch=${parentDepthPath}/progress]\n${progressText}`,
-                  status: 'PENDING' as any,
-                  parent_task_id: task.id,
-                  workspace_id: workspaceId,
-                  task_flow: 'delegation_progress',
-                  depth: cbDepth,
-                  depth_path: `${parentDepthPath}/progress`,
-                  parent_task_callback: true,
-                  callback_final: false,
-                  callback_context: (task as any).callback_context ?? task.payload,
-                  plan_ref: cbPlanRef,
-                  origin_request_event_id: currentRequestEventId,
-                  created_at: new Date(),
-                } as any);
-                this.trace.record({ runId, agentId: agent.id, eventType: 'delegation_progress_enqueued', taskId: task.id, workspaceId, eventData: { to: task.sender_agent_id, depth: cbDepth, plan_ref: cbPlanRef } }).catch(() => {});
+                this.trace.record({
+                  runId,
+                  agentId: agent.id,
+                  eventType: 'delegation_progress_emitted',
+                  taskId: task.id,
+                  workspaceId,
+                  eventData: { to: task.sender_agent_id, depth: cbDepth, plan_ref: cbPlanRef, summary: progressText.slice(0, 400) },
+                }).catch(() => {});
               }
             }
           }
@@ -1713,7 +2055,13 @@ export class AgentRunnerService implements OnModuleInit {
       }
       this.currentTaskByAgent.delete(agent.id);
       const a = await this.agentRepository.get(agent.id).catch(() => null);
-      if (a) { a.status = AgentStatus.IDLE; await this.agentRepository.update(a).catch(() => {}); }
+      if (a) {
+        a.status = AgentStatus.IDLE;
+        if (a.is_ephemeral && !a.archived_at && shouldArchiveEphemeral) {
+          a.archived_at = new Date();
+        }
+        await this.agentRepository.update(a).catch(() => {});
+      }
       this.emitStatus(agent.id, 'IDLE', workspaceId, task.id, runId, 'idle');
       this.emitQueueState(agent.id, workspaceId);
     }

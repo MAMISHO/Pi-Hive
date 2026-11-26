@@ -13,7 +13,7 @@ export interface IAgent {
   additional_instruction: string | null;
   color: string | null;
   inject_context: boolean;
-  coordination_profile?: 'CHIEF' | 'ORCHESTRATOR' | 'SPECIALIST_P2P' | 'ATOMIC_WORKER' | 'SOLO' | null;
+  coordination_profile?: 'CHIEF' | 'ORCHESTRATOR' | 'DOMAIN_SUPERVISOR' | 'SPECIALIST_P2P' | 'ATOMIC_WORKER' | 'SOLO' | null;
   context_mode?: 'full' | 'minimal' | 'isolated' | null;
   allowed_tools?: string[] | null;
   is_ephemeral?: boolean;

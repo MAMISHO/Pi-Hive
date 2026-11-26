@@ -13,6 +13,7 @@ import { ChatTranscriptModule } from './modules/chat-transcript/chat-transcript.
 import { PongModule } from './modules/pong/pong.module.js';
 import { AppSettingsModule } from './modules/app-settings/app-settings.module.js';
 import { MemoryMcpModule } from './modules/memory-mcp/memory-mcp.module.js';
+import { WizardModule } from './modules/wizard/wizard.module.js';
 
 @Module({
   imports: [
@@ -29,6 +30,7 @@ import { MemoryMcpModule } from './modules/memory-mcp/memory-mcp.module.js';
     AgentRunnerModule,
     PongModule,
     AppSettingsModule,
+    WizardModule,
   ],
 })
 export class BackendModule {}

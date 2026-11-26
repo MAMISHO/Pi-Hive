@@ -26,6 +26,7 @@ export class AppSettingsController {
       defaults: { piAgentDir: this.settings.defaultPiAgentDir() },
       effective: { piAgentDir: await this.settings.resolvePiAgentDir() },
       memory,
+      wizard: await this.settings.getWizardConfig(),
     };
   }
 
@@ -38,6 +39,7 @@ export class AppSettingsController {
   async update(@Body() body: {
     piAgentDir?: string | null;
     memory?: { globalEnabled?: boolean };
+    wizard?: { model?: string | null; thinkingLevel?: string | null };
   }) {
     if (body && Object.prototype.hasOwnProperty.call(body, 'piAgentDir')) {
       const v = body.piAgentDir;
@@ -45,6 +47,9 @@ export class AppSettingsController {
     }
     if (body?.memory && Object.prototype.hasOwnProperty.call(body.memory, 'globalEnabled')) {
       await this.settings.setMemoryGlobalEnabled(!!body.memory.globalEnabled);
+    }
+    if (body?.wizard) {
+      await this.settings.setWizardConfig(body.wizard);
     }
     return this.payload();
   }

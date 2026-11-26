@@ -5,6 +5,8 @@ import { AppSettingEntity } from './infra/persistence/sequalize/entities/app-set
 
 export const PI_AGENT_DIR_KEY = 'pi.agentDir';
 export const MEMORY_GLOBAL_ENABLED_KEY = 'memory.globalEnabled';
+export const WIZARD_MODEL_KEY = 'wizard.model';
+export const WIZARD_THINKING_KEY = 'wizard.thinkingLevel';
 
 @Injectable()
 export class AppSettingsService {
@@ -65,5 +67,23 @@ export class AppSettingsService {
 
   async setMemoryGlobalEnabled(enabled: boolean): Promise<void> {
     await this.set(MEMORY_GLOBAL_ENABLED_KEY, enabled ? 'true' : 'false');
+  }
+
+  async getWizardConfig(): Promise<{ model: string | null; thinkingLevel: string | null }> {
+    const model = await this.get(WIZARD_MODEL_KEY);
+    const thinkingLevel = await this.get(WIZARD_THINKING_KEY);
+    return {
+      model: model && model.trim() !== '' ? model.trim() : null,
+      thinkingLevel: thinkingLevel && thinkingLevel.trim() !== '' ? thinkingLevel.trim() : null,
+    };
+  }
+
+  async setWizardConfig(config: { model?: string | null; thinkingLevel?: string | null }): Promise<void> {
+    if (config && Object.prototype.hasOwnProperty.call(config, 'model')) {
+      await this.set(WIZARD_MODEL_KEY, config.model == null || String(config.model).trim() === '' ? null : String(config.model).trim());
+    }
+    if (config && Object.prototype.hasOwnProperty.call(config, 'thinkingLevel')) {
+      await this.set(WIZARD_THINKING_KEY, config.thinkingLevel == null || String(config.thinkingLevel).trim() === '' ? null : String(config.thinkingLevel).trim());
+    }
   }
 }

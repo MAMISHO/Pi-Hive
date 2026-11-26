@@ -6,6 +6,7 @@ export class TaskQueueMapper {
     const json = entity.toJSON() as any;
     return {
       id: json.id,
+      workspace_id: json.workspace_id ?? null,
       sender_agent_id: json.sender_agent_id,
       receiver_agent_id: json.receiver_agent_id,
       payload: json.payload,
@@ -34,6 +35,7 @@ export class TaskQueueMapper {
   static toPersistence(task: ITaskQueue): Partial<TaskQueueEntity> {
     return {
       id: task.id,
+      workspace_id: task.workspace_id ?? null,
       sender_agent_id: task.sender_agent_id,
       receiver_agent_id: task.receiver_agent_id,
       payload: task.payload,

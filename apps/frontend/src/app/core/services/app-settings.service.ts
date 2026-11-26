@@ -13,18 +13,28 @@ export interface MemoryStatus {
   installUrl: string;
 }
 
+export interface WizardSettingsConfig {
+  model?: string | null;
+  thinkingLevel?: string | null;
+}
+
 export interface AppSettingsResponse {
   values: Record<string, string>;
   defaults: { piAgentDir?: string };
   effective: { piAgentDir?: string };
   memory?: MemoryStatus;
+  wizard?: WizardSettingsConfig;
 }
 
 @Injectable({ providedIn: 'root' })
 export class AppSettingsService {
   constructor(private http: HttpClient) {}
   get(): Observable<AppSettingsResponse> { return this.http.get<AppSettingsResponse>(`${BASE_URL}/api/settings`); }
-  update(body: { piAgentDir?: string | null; memory?: { globalEnabled?: boolean } }): Observable<AppSettingsResponse> {
+  update(body: {
+    piAgentDir?: string | null;
+    memory?: { globalEnabled?: boolean };
+    wizard?: WizardSettingsConfig;
+  }): Observable<AppSettingsResponse> {
     return this.http.put<AppSettingsResponse>(`${BASE_URL}/api/settings`, body);
   }
   checkMemoryHealth(): Observable<AppSettingsResponse> { return this.http.post<AppSettingsResponse>(`${BASE_URL}/api/settings/memory/health`, {}); }

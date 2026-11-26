@@ -28,6 +28,7 @@ import { effortFull, effortShort } from './core/utils/thinking-level.util';
             <a [routerLink]="workspacePath('memory-timeline')" routerLinkActive="active">Memory</a>
             <a [routerLink]="workspacePath('human-in-the-loop')" routerLinkActive="active">HITL</a>
             <a [routerLink]="workspacePath('consumption')" routerLinkActive="active">Consumo</a>
+            <a [routerLink]="workspacePath('wizard')" routerLinkActive="active">Wizard</a>
           }
         </nav>
         <div class="ws-actions" *ngIf="activeWs && !onWorkspacesPage">

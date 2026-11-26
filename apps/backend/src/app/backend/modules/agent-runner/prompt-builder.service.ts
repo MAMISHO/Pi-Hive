@@ -92,6 +92,8 @@ export class PromptBuilderService {
       roleBlock = this.prompts.renderChief(workspace?.custom_chief_prompt?.trim() || this.prompts.chiefDefaultContent, teamRoster);
     } else if (profile === 'ORCHESTRATOR') {
       roleBlock = `## Rol ORCHESTRATOR\n- Orquesta la ejecución del pipeline y despacha workers efímeros con \`delegate_task\` o \`spawn_ephemeral_worker\`.\n- Mantén bucle directo P2P con el especialista de harness para resolver bloqueos sin escalar al Chief salvo fallo crítico.`;
+    } else if (profile === 'DOMAIN_SUPERVISOR') {
+      roleBlock = `## Rol DOMAIN SUPERVISOR\n- Supervisa y coordina la ejecución en tu dominio despachando workers efímeros con \`spawn_ephemeral_worker\` o delegando vía \`delegate_task\`.\n- Verifica los entregables del lote respecto al objetivo raíz antes de reportar al solicitante.`;
     } else if (profile === 'SPECIALIST_P2P') {
       roleBlock = `## Rol SPECIALIST P2P\n- Especialista técnico en bucle directo con el orquestador.\n- Provee soluciones generalistas y auto-validadas; entrega evidencia con rutas y hashes.`;
     } else if (profile === 'ATOMIC_WORKER') {
@@ -134,9 +136,10 @@ export class PromptBuilderService {
       ? `no uses ${maintenanceTools.map((t) => `\`${t}\``).join(' ni ')} para recuperar contexto: son de mantenimiento/reindexado de la memoria.`
       : 'no uses herramientas de mantenimiento/reindexado (p.ej. memory_map/memory_drift) para recuperar contexto.';
     const writeTools = memoryToolNames.filter((name: string) => /(^|__)memory_record_decision$|record_decision|memory_write|_write$|_update$|_save$|_create$|_delete$|_put$/i.test(name));
+    const recordDecisionTool = pickTool(/(^|__)memory_record_decision$/i, /record_decision/i);
     const writeNote = writeTools.length
-      ? `- ${writeTools.join(', ')} puede modificar memoria: úsala solo si la tarea lo solicita explícitamente y la política existente lo permite; no es herramienta habitual de lectura/exploración.`
-      : '- No uses herramientas de escritura de memoria salvo petición explícita y política existente que lo permita.';
+      ? `- ${writeTools.join(', ')} puede modificar memoria: úsala para registrar decisiones/handoffs compactos de etapa (rutas, hallazgos clave, causa raíz) para que otros agentes del enjambre no re-exploren el mismo contexto; no es herramienta de lectura.`
+      : '- No uses herramientas de escritura de memoria salvo para registrar decisiones/handoffs compactos si la política existente lo permite.';
     const exposedTools = memoryToolNames.length
       ? memoryToolNames.join(', ')
       : '(aún no identificadas; usa únicamente las herramientas de memoria efectivamente expuestas por esta sesión)';
@@ -153,6 +156,14 @@ export class PromptBuilderService {
           .replace(/\{\{WRITE_NOTE\}\}/g, writeNote)
           .replace(/\{\{EXPOSED_TOOLS\}\}/g, exposedTools)}`;
       }
+      const swarmMemoryProtocol = [
+        '\n[PROTOCOLO DE MEMORIA INTELIGENTE DEL ENJAMBRE (NEXO-PALACE)]',
+        `- MEMORY-FIRST OBLIGATORIO: antes de ejecutar múltiples \`read\`, \`grep\`, \`find\` o \`bash\` exploratorios, haz 1 consulta con \`${queryName}\` (o ${focusedTools}) para recuperar rutas, contratos o decisiones ya conocidas del proyecto/tarea.`,
+        recordDecisionTool
+          ? `- HANDOFF COMPACTO ENTRE AGENTES: al completar una etapa o resolver un bloqueo importante, guarda 1 decisión breve con \`${recordDecisionTool}\` (incluyendo rutas clave, artefactos y estado PASS/FAIL) para que el siguiente agente arranque con contexto sin re-explorar.`
+          : '- HANDOFF COMPACTO ENTRE AGENTES: si dispones de `memory_record_decision`, registra 1 decisión breve al cerrar tu etapa (rutas clave, artefactos y estado) para evitar re-exploraciones del siguiente agente.',
+      ].join('\n');
+      memoryBlock = `${memoryBlock}${swarmMemoryProtocol}`;
     }
 
     return [

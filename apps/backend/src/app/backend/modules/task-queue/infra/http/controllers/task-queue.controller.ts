@@ -1,10 +1,12 @@
 import { Body, Controller, Delete, Get, Param, Post, Put, Query } from '@nestjs/common';
 import { Inject } from '@nestjs/common';
 
+import { Op } from 'sequelize';
 import { ITaskQueue } from '../../../domain/models/task-queue.interface.js';
 import { ITaskQueueRepository, ITaskQueueRepositoryToken } from '../../../domain/repositories/task-queue-repository.interface.js';
 import { taskEventEmitter } from '../../persistence/sequalize/entities/task-queue.schema.js';
 import { TaskQueueEntity } from '../../persistence/sequalize/entities/task-queue.schema.js';
+import { AgentEntity } from '../../../../agent/infra/persistence/sequalize/entities/agent.schema.js';
 
 @Controller('tasks')
 export class TaskQueueController {
@@ -14,7 +16,16 @@ export class TaskQueueController {
 
   @Get()
   async getAll(@Query('workspaceId') workspaceId?: string): Promise<ITaskQueue[]> {
-    if (workspaceId) return TaskQueueEntity.findAll({ where: { workspace_id: workspaceId } as any, order: [['id','ASC']] }).then(r=>r.map(x=>x.toJSON() as any));
+    if (workspaceId) {
+      const wsAgents = await AgentEntity.findAll({ where: { workspace_id: workspaceId } as any, attributes: ['id'] });
+      const agentIds = wsAgents.map(a => a.id).filter(Boolean);
+      const orClauses: any[] = [{ workspace_id: workspaceId }];
+      if (agentIds.length > 0) {
+        orClauses.push({ workspace_id: null, sender_agent_id: { [Op.in]: agentIds } });
+        orClauses.push({ workspace_id: null, receiver_agent_id: { [Op.in]: agentIds } });
+      }
+      return TaskQueueEntity.findAll({ where: { [Op.or]: orClauses } as any, order: [['id', 'ASC']] }).then(r => r.map(x => x.toJSON() as any));
+    }
     return this.taskQueueRepository.getAll();
   }
 

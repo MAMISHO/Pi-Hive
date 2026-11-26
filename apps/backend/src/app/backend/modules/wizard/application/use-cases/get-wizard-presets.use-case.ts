@@ -1,0 +1,155 @@
+import { Injectable } from '@nestjs/common';
+import { ArchitectureBlueprint } from '../../domain/models/wizard-blueprint.interface.js';
+
+@Injectable()
+export class GetWizardPresetsUseCase {
+  getLandingPipelinePreset(): ArchitectureBlueprint {
+    return {
+      title: 'Pipeline de Migración y Curación de Templates Enyo',
+      description: 'Arquitectura multi-agente determinista completa para la ingesta, curación canónica, extensión temática con dirección de arte (impeccable), migración contractual Enyo, 43 gates en PG y entrega SemVer al Core.',
+      agents: [
+        {
+          id: 'pipeline-orchestrator',
+          name: 'Orquestador del Pipeline',
+          role: 'CHIEF',
+          nature: 'tool-heavy',
+          coordination_profile: 'ORCHESTRATOR',
+          tier_recommendation: 'frontier-reasoning',
+          suggested_providers: ['anthropic', 'openai', 'gemini-pro'],
+          estimated_effort: 'medium',
+          allowed_tools: ['delegate_task', 'plan_delegation'],
+          system_prompt_snippet: 'Orquestador maestro del pipeline (Etapas 0 a 5, STOP 1-2-3). REGLAS ESTRICTAS: (1) SOLO ORQUESTA: delega siempre vía delegate_task/plan_delegation pasando slug, stageDir y registry. (2) PROHIBIDO ejecutar shell o editar archivos (incluso herramientas nativas ACP). (3) PROHIBIDO fabricar reportes sintéticos. (4) Ante fallos de gates, extrae el JSON exacto del error y envía un brief quirúrgico (máx 2 reintentos). (5) ANTI-ECO: entrega solo estado, URLs de revisión y siguiente paso.',
+          responsibilities: [
+            'Secuenciar las etapas 0 a 5 del pipeline maestro',
+            'Supervisar los gates deterministas y paradas humanas (STOP 1, STOP 2, STOP 3)',
+            'Emitir briefs quirúrgicos basados en el JSON exacto de fallos de gate'
+          ]
+        },
+        {
+          id: 'intake-curator',
+          name: 'Especialista de Intake y Curación',
+          role: 'WORKER',
+          nature: 'tool-heavy',
+          coordination_profile: 'SPECIALIST_P2P',
+          tier_recommendation: 'fast-flash',
+          suggested_providers: ['gemini-flash', 'anthropic', 'openai'],
+          estimated_effort: 'low',
+          allowed_tools: ['bash', 'read', 'edit', 'write', 'delegate_task'],
+          system_prompt_snippet: 'Especialista de Etapa 0 (Intake) y Etapa 1 (Curación Canónica, RECURE-001, STOP 1). RUNBOOK DETERMINISTA BATCH: (1) node ./bin/harness.mjs preflight --scope db,storage. (2) Namespacing + partition decompose + flatten + gate curation-flatten encadenados con &&. (3) Contratos y STOP 1 con node ./bin/harness.mjs review prepare --slug <slug> --variant canonical --dir <stageDir>/curation --registry ../../tools/template-candidate-registry.json. PROHIBIDO leer src/stage-* o fabricar reportes. CIRCUIT BREAKER: máx 2 fallos -> escalar. MEMORIA: memory_record_decision al cerrar.',
+          responsibilities: [
+            'Descarga y preflight de elegibilidad del template HTML comercial',
+            'Namespacing de selectores CSS (norma RECURE-001) y desacoplo de IDs',
+            'Preparación de artefactos para revisión canónica STOP 1'
+          ]
+        },
+        {
+          id: 'extension-curator',
+          name: 'Curador de Extensión y Variación',
+          role: 'WORKER',
+          nature: 'tool-heavy',
+          coordination_profile: 'SPECIALIST_P2P',
+          tier_recommendation: 'medium-balanced',
+          suggested_providers: ['gemini-flash', 'anthropic', 'openai'],
+          estimated_effort: 'medium',
+          allowed_tools: ['bash', 'read', 'edit', 'write', 'delegate_task'],
+          system_prompt_snippet: 'Especialista de Etapa 2 (Extensión y Variación hasta STOP 2). RUNBOOK DETERMINISTA BATCH: (1) node ./bin/harness.mjs extend prepare --dir <stageDir>/curation --slug <slug> && template-extension-family-context.mjs. (2) template-extension-assets.mjs provision --stage-dir <stageDir>. (3) Síntesis y validación BATCH: node ./bin/harness.mjs extend synthesize --plan <stageDir>/extension-plan.json --all-missing --out-dir <stageDir>/bundles --resume && node ./bin/harness.mjs extend bundle validate --plan <stageDir>/extension-plan.json --bundles-dir <stageDir>/bundles --dir <stageDir>/curation. (4) Integrate + reconcile + template-extension-review.mjs + gate extension-suite + review prepare --variant extended. PROHIBIDO leer src/stage-* o fabricar reportes. MEMORIA: memory_record_decision al cerrar.',
+          responsibilities: [
+            'Ejecutar extend prepare y provisión de assets temáticos locales',
+            'Ejecutar síntesis y validación batch (extend synthesize --all-missing --resume)',
+            'Integrar bundles, pasar Suite 12/18 y levantar revisión STOP 2'
+          ]
+        },
+        {
+          id: 'ux-ui-craft-specialist',
+          name: 'Especialista UX/UI & Craft (Skill Impeccable)',
+          role: 'WORKER',
+          nature: 'tool-heavy',
+          coordination_profile: 'SPECIALIST_P2P',
+          tier_recommendation: 'frontier-reasoning',
+          suggested_providers: ['anthropic', 'openai'],
+          estimated_effort: 'medium',
+          allowed_tools: ['bash', 'read', 'edit', 'write', 'delegate_task'],
+          system_prompt_snippet: 'Especialista en dirección de arte y UI/UX. Aplica la skill impeccable del host sobre plantillas y secciones extendidas (jerarquía, tipografía, contraste WCAG, DESIGN.md y responsive en extended.css). CIRCUIT BREAKER: máx. 2 intentos por ajuste; si hay bloqueo estructural o de tool, escala al Orquestador. ANTI-ECO: entrega únicamente deltas de estilo aplicados y resultado de auditoría.',
+          responsibilities: [
+            'Ejecutar comandos y playbooks de la skill impeccable del host',
+            'Auditar jerarquía visual, espaciado, contraste WCAG y responsive',
+            'Asegurar el cumplimiento del craft floor y especificaciones de diseño'
+          ]
+        },
+        {
+          id: 'contract-migration-worker',
+          name: 'Transformador Contractual de Widgets',
+          role: 'WORKER',
+          nature: 'tool-heavy',
+          coordination_profile: 'SPECIALIST_P2P',
+          tier_recommendation: 'medium-balanced',
+          suggested_providers: ['deepseek', 'gemini-flash', 'openai', 'anthropic'],
+          estimated_effort: 'low',
+          allowed_tools: ['bash', 'read', 'edit', 'write', 'delegate_task'],
+          system_prompt_snippet: 'Responsable de Etapa 3 (playbook/04: transformación HTML/AST a components/layoutConfig bajo @tfg-edwin/template-contracts, iconos editables y nav móvil). EJECUCIÓN: usa src/stage-3-migration/ y trabaja por punteros de archivo (no pegues JSONs largos en el chat). CIRCUIT BREAKER: máx. 2 reintentos ante error de esquema/contrato; si persiste, reporta el diff exacto al Orquestador. ANTI-ECO: devuelve solo ruta de salida y resultado de validación.',
+          responsibilities: [
+            'Transformar fragmentos HTML en estructuras JSON conformes al contrato Enyo',
+            'Aplicar la regla de iconos editables y normalización de menús móviles',
+            'Ejecutar AgentInlineFallBack para delegar inferencia externa ante saturación de tokens',
+            'Persistir y validar los archivos widget-configs y theme.json intermedios'
+          ]
+        },
+        {
+          id: 'gates-quality-auditor',
+          name: 'Auditor de Gates y Calidad PG',
+          role: 'WORKER',
+          nature: 'tool-heavy',
+          coordination_profile: 'SPECIALIST_P2P',
+          tier_recommendation: 'medium-balanced',
+          suggested_providers: ['gemini-flash', 'anthropic'],
+          estimated_effort: 'low',
+          allowed_tools: ['bash', 'read', 'delegate_task'],
+          system_prompt_snippet: 'Responsable de Etapa 4 (playbook/05: 43 Gates Deterministas y persistencia en PostgreSQL harness_flow.harness_gates). EJECUCIÓN: usa ./bin/harness.mjs gate ... y src/stage-4-gates/ (solo lectura y ejecución). CIRCUIT BREAKER: no reintentes gates deterministas fallidos en bucle; devuelve inmediatamente la lista de gates FAIL y causa raíz al Orquestador para que delegue la reparación. ANTI-ECO: solo tabla PASS/FAIL y causa raíz.',
+          responsibilities: [
+            'Ejecutar la suite completa de 43 gates deterministas',
+            'Registrar evidencias inmutables en PostgreSQL harness_flow',
+            'Asegurar 100% PASS antes de habilitar la etapa de entrega'
+          ]
+        },
+        {
+          id: 'delivery-e2e-verifier',
+          name: 'Verificador de Delivery y Fidelidad Canvas',
+          role: 'WORKER',
+          nature: 'tool-and-vision',
+          coordination_profile: 'SPECIALIST_P2P',
+          tier_recommendation: 'medium-balanced',
+          suggested_providers: ['anthropic', 'openai', 'gemini-flash'],
+          estimated_effort: 'medium',
+          allowed_tools: ['bash', 'read', 'delegate_task'],
+          system_prompt_snippet: 'Responsable de Etapa 5 (playbook/06: ./bin/harness.mjs deliver --slug <slug> --version auto --stage-dir <dir>, MinIO, Core Import, Canvas Fidelity 7/7, Playwright E2E 12/12 y STOP 3). CIRCUIT BREAKER: si deliver/E2E falla 2 veces por el mismo motivo, detente y devuelve el fallo exacto al Orquestador (o delega ajuste visual a Especialista UX/UI & Craft). ANTI-ECO: devuelve solo evaluationUrl, veredicto 7/7 + 12/12 y defectos concretos.',
+          responsibilities: [
+            'Empaquetar versión SemVer y publicar assets a MinIO',
+            'Ejecutar importación en Core y verificar evaluación en canvas real',
+            'Validar los 7 gates de fidelidad visual y 12 pruebas Playwright E2E para STOP 3'
+          ]
+        }
+      ],
+      connections: [
+        { fromAgentId: 'user', toAgentId: 'pipeline-orchestrator', channel: 'delegation', description: 'Orden de inicio de migración para slug de template' },
+        { fromAgentId: 'pipeline-orchestrator', toAgentId: 'intake-curator', channel: 'delegation', description: 'Asignación de Etapa 0 (Intake) y Etapa 1 (Curación)' },
+        { fromAgentId: 'intake-curator', toAgentId: 'pipeline-orchestrator', channel: 'review-feedback', description: 'Notificación de template curado para STOP 1' },
+        { fromAgentId: 'pipeline-orchestrator', toAgentId: 'extension-curator', channel: 'delegation', description: 'Asignación de Etapa 2 (Extensión y Variación)' },
+        { fromAgentId: 'extension-curator', toAgentId: 'ux-ui-craft-specialist', channel: 'review-feedback', description: 'Revisión y pulido de craft visual con skill impeccable' },
+        { fromAgentId: 'ux-ui-craft-specialist', toAgentId: 'contract-migration-worker', channel: 'file-pointer', description: 'Envío de HTML/CSS curado para transformación contractual Enyo' },
+        { fromAgentId: 'contract-migration-worker', toAgentId: 'gates-quality-auditor', channel: 'file-pointer', description: 'Entrega de widget-configs y theme.json para validación' },
+        { fromAgentId: 'gates-quality-auditor', toAgentId: 'pipeline-orchestrator', channel: 'event', description: 'Reporte de veredicto de 43 gates en PostgreSQL' },
+        { fromAgentId: 'pipeline-orchestrator', toAgentId: 'delivery-e2e-verifier', channel: 'delegation', description: 'Asignación de Etapa 5 (Publicación MinIO, Core Import y E2E)' },
+        { fromAgentId: 'delivery-e2e-verifier', toAgentId: 'pipeline-orchestrator', channel: 'review-feedback', description: 'Resultados de Canvas Fidelity 7/7 y Suite E2E 12/12 para STOP 3' }
+      ],
+      workflow_steps: [
+        { step: 1, title: 'Etapa 0 — Intake & Discovery', description: 'Descarga del template HTML comercial, preflight de elegibilidad, catalogación y triage inicial.', responsible_agent_id: 'intake-curator' },
+        { step: 2, title: 'Etapa 1 — Curación Canónica (STOP 1)', description: 'Namespacing de selectores t-<slug>--*, norma RECURE-001, capas decorativas y aprobación STOP 1 en PostgreSQL.', responsible_agent_id: 'intake-curator' },
+        { step: 3, title: 'Etapa 2 — Extensión y Variación (STOP 2)', description: 'Generación de secciones derivadas, provisión de imágenes temáticas locales y validación de Suite 18/18 para STOP 2.', responsible_agent_id: 'extension-curator' },
+        { step: 4, title: 'Auditoría Craft & UI (Impeccable)', description: 'Dirección de arte, accesibilidad WCAG, armonía y craft visual con la skill impeccable antes del cierre de código.', responsible_agent_id: 'ux-ui-craft-specialist' },
+        { step: 5, title: 'Etapa 3 — Migración y Contratos Enyo', description: 'Transformación determinista de HTML a components de widgets Enyo bajo @tfg-edwin/template-contracts con soporte AgentInlineFallBack.', responsible_agent_id: 'contract-migration-worker' },
+        { step: 6, title: 'Etapa 4 — 43 Gates Deterministas en PG', description: 'Verificación exhaustiva de higiene, pares, orden y variación, con persistencia inmutable en harness_flow.harness_gates.', responsible_agent_id: 'gates-quality-auditor' },
+        { step: 7, title: 'Etapa 5 — Delivery SemVer y E2E Canvas (STOP 3)', description: 'Publicación de assets en MinIO, Core Import, verificación de 7 gates de Canvas Fidelity y 12 tests Playwright E2E para STOP 3.', responsible_agent_id: 'delivery-e2e-verifier' }
+      ]
+    };
+  }
+}

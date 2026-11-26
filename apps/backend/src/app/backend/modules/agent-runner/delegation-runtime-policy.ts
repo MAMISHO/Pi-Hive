@@ -47,14 +47,40 @@ export function allowedToolsForTaskFlow(
   if (agentConfig.allowed_tools) {
     try {
       const parsed = typeof agentConfig.allowed_tools === 'string' ? JSON.parse(agentConfig.allowed_tools) : agentConfig.allowed_tools;
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const result = [...parsed];
+        if (result.includes('delegate_task') && !result.includes('spawn_ephemeral_worker')) {
+          result.push('spawn_ephemeral_worker');
+        }
+        return result;
+      }
     } catch { /* fallback */ }
   }
   const profile = agentConfig.coordination_profile || _role || 'STANDARD';
   if (profile === 'ATOMIC_WORKER' || agentConfig.context_mode === 'minimal') {
     return ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'];
   }
+  if (profile === 'CHIEF' || profile === 'ORCHESTRATOR' || profile === 'DOMAIN_SUPERVISOR') {
+    return [...allTools, 'spawn_ephemeral_worker'];
+  }
   return allTools;
+}
+
+const ACTIVE_ROOT_GOAL_DIRECTIVE =
+  'Verifica qué partes del objetivo raíz siguen pendientes. Si falta algún paso, delega el siguiente paso AHORA en este turno. Solo responde al usuario final cuando TODOS los pasos estén completos.';
+
+/** Build a compact <=600 char root-goal reminder block for coordinator delegation_result callbacks. */
+export function buildActiveRootGoalBlock(rootId: number, rootPayload: string): string {
+  const header = `[ACTIVE ROOT GOAL (task=#${rootId})]`;
+  const overhead = header.length + ACTIVE_ROOT_GOAL_DIRECTIVE.length + 2;
+  const maxGoalChars = Math.max(0, 600 - overhead);
+  const normalized = stripDelegationEnvelope(String(rootPayload || '')).replace(/\s+/g, ' ').trim();
+  const snippet = normalized.length > maxGoalChars
+    ? (maxGoalChars > 3 ? `${normalized.slice(0, maxGoalChars - 3)}...` : normalized.slice(0, maxGoalChars))
+    : normalized;
+  return snippet
+    ? `${header}\n${snippet}\n${ACTIVE_ROOT_GOAL_DIRECTIVE}`
+    : `${header}\n${ACTIVE_ROOT_GOAL_DIRECTIVE}`;
 }
 
 /** Planning remains available in all sessions. */

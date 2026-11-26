@@ -58,6 +58,7 @@ export class LineageComponent implements OnChanges, AfterViewInit, OnDestroy {
 
   ngAfterViewInit(): void {
     this.sub = this.rows.changes.subscribe(() => setTimeout(() => this.measure(), 0));
+    setTimeout(() => this.measure(), 0);
   }
   ngOnDestroy(): void { this.sub?.unsubscribe?.(); }
 
@@ -123,11 +124,10 @@ export class LineageComponent implements OnChanges, AfterViewInit, OnDestroy {
     const els = this.rows?.toArray().map(r => r.nativeElement) || [];
     if (!els.length || !this.nodes.length) { this.edges = []; this.lifelines = []; this.cy = []; this.graphW = 24; this.graphH = 0; return; }
     const laneCount = Math.max(1, this.agentLane.size || 1);
-    this.graphW = 10 + (laneCount - 1) * this.laneW + 22;
-    const tl = (els[0].offsetParent as HTMLElement) || els[0].parentElement;
-    const tlTop = tl ? tl.getBoundingClientRect().top : 0;
-    this.cy = els.map(el => { const r = el.getBoundingClientRect(); return (r.top - tlTop) + 14; });
-    this.graphH = els.reduce((s, el) => s + el.offsetHeight, 8);
+    this.graphW = Math.max(48, 10 + (laneCount - 1) * this.laneW + 28);
+    // Use offsetTop relative to the rows container to avoid scroll/viewport collapse issues with getBoundingClientRect
+    this.cy = els.map(el => el.offsetTop + 14);
+    this.graphH = els.reduce((s, el) => Math.max(s, el.offsetTop + el.offsetHeight), 40) + 16;
     this.edges = this.buildEdges();
     this.lifelines = this.buildLifelines();
     this.cdr.detectChanges();
@@ -269,7 +269,9 @@ export class LineageComponent implements OnChanges, AfterViewInit, OnDestroy {
       else if (n.isFinal) dashed = false;
       else dashed = n.task_flow === 'direct' ? !isClosed(n.id!) : false;
       const kind: Edge['kind'] = n.isProgress ? (dashed ? 'return-progress' : 'return-resolved-progress') : (n.isFinal ? 'return-final' : 'down');
-      const edgeColor = this.agentColor(n.sender_agent_id || 'user');
+      const isFailed = (n.task_flow as any) === 'delegation_failed' || n.status === 'HOLD';
+      const edgeColor = isFailed ? '#ef4444' : this.agentColor(n.sender_agent_id || 'user');
+      if (isFailed) dashed = true;
       edges.push({ x1, y1, x2, y2, color: edgeColor, kind, d, dashed, key: `${n.parent_task_id}->${n.id}:${kind}:${dashed ? 'd' : 's'}` });
     });
 

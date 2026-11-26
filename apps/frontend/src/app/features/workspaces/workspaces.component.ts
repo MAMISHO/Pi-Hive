@@ -60,12 +60,46 @@ import { SystemPromptsService, ISystemPrompt } from '../../core/services/system-
         <div class="row">
           <input class="flex" [(ngModel)]="piAgentDir" [placeholder]="appSettingsDefaults.piAgentDir || '~/.pi/agent'" />
           <button pButton label="Usar por defecto" class="p-button-outlined p-button-sm" type="button" (click)="useDefaultPiAgentDir()"></button>
-          <button pButton label="Guardar" icon="pi pi-save" class="p-button-sm" type="button" (click)="saveSettings()" [disabled]="savingSettings"></button>
         </div>
       </label>
       <div class="path">Efectivo: <span class="mono">{{ appSettingsEffective.piAgentDir || '—' }}</span></div>
-      <div class="ok" *ngIf="settingsMsg">{{ settingsMsg }}</div>
-      <div class="err" *ngIf="settingsErr">{{ settingsErr }}</div>
+
+      <div class="wizard-settings-block">
+        <div class="step-row">
+          <div class="step"><strong>Asistente Arquitecto (Wizard)</strong></div>
+          <span class="status-pill sm" [class.ok]="!!(wizardProvider && wizardModelId)" [class.warn]="!(wizardProvider && wizardModelId)">
+            {{ wizardProvider && wizardModelId ? 'Configurado' : 'Sin configurar' }}
+          </span>
+        </div>
+        <div class="path">Modelo y nivel de esfuerzo que usará el meta-arquitecto al diseñar equipos multi-agente e iterar sobre blueprints.</div>
+        <div class="wizard-model-grid">
+          <label>Proveedor (Pi)
+            <select [(ngModel)]="wizardProvider" (ngModelChange)="onWizardProviderChange()">
+              <option value="">-- Sin asignar --</option>
+              @for (p of modelProviders; track p.provider) { <option [value]="p.provider">{{ p.provider }}</option> }
+            </select>
+          </label>
+          <label>Modelo del Asistente Wizard
+            <select [(ngModel)]="wizardModelId" [disabled]="!wizardProvider">
+              <option value="">-- Selecciona modelo --</option>
+              @for (m of currentWizardModels(); track m) { <option [value]="m">{{ m }}</option> }
+            </select>
+          </label>
+          <label>Nivel de esfuerzo
+            <select [(ngModel)]="wizardThinkingLevel">
+              <option value="off">off (Sin razonamiento extendido)</option>
+              <option value="low">low (Rápido)</option>
+              <option value="medium">medium (Equilibrado)</option>
+              <option value="high">high (Profundo)</option>
+            </select>
+          </label>
+        </div>
+        <div class="row settings-save-row">
+          <button pButton label="Guardar configuración" icon="pi pi-save" class="p-button-sm" type="button" (click)="saveSettings()" [disabled]="savingSettings"></button>
+          <span class="ok" *ngIf="settingsMsg">{{ settingsMsg }}</span>
+          <span class="err" *ngIf="settingsErr">{{ settingsErr }}</span>
+        </div>
+      </div>
 
       <div class="step"><strong>Memoria externa (Nexo-Palace, opcional)</strong></div>
       <div class="path">Integración MCP pasiva y bajo demanda. No sustituye el estado del pipeline/gates ni la coordinación de Pi-Hive.</div>
@@ -248,6 +282,11 @@ import { SystemPromptsService, ISystemPrompt } from '../../core/services/system-
   .mem-hint{display:flex;align-items:center;gap:8px}
   .mem-row{display:flex;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap}
   .mem-sub{font-size:11px;color:var(--text-muted)}
+  .wizard-settings-block{margin-top:6px;padding-top:12px;border-top:1px solid var(--border-color);display:flex;flex-direction:column;gap:8px}
+  .step-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .wizard-model-grid{display:grid;grid-template-columns:1fr 1.35fr 1fr;gap:10px;align-items:end}
+  .settings-save-row{margin-top:4px;flex-wrap:wrap}
+  @media (max-width: 720px){ .wizard-model-grid{grid-template-columns:1fr} }
   `]
 })
 export class WorkspacesComponent implements OnInit {
@@ -258,6 +297,7 @@ export class WorkspacesComponent implements OnInit {
   chiefNickname=''; modelProviders: Array<{provider:string;models:string[]}>=[]; selectedProvider=''; selectedModelId=''; chiefModel=''; chiefColor=this.randColor(); chiefInstruction=''; useCustomChiefPrompt=false; customChiefPrompt=''; hitlEnabled=false;
   // config modal
   configOpen=false; piAgentDir=''; appSettingsDefaults: {piAgentDir?: string} = {}; appSettingsEffective: {piAgentDir?: string} = {}; savingSettings=false; settingsMsg=''; settingsErr='';
+  wizardProvider=''; wizardModelId=''; wizardThinkingLevel: 'off'|'low'|'medium'|'high' = 'medium';
   // memory config (global)
   memoryStatus: any = null; memoryGlobalEnabled = false; memoryConfigured = false; savingMemory=false; memoryChecking=false; memoryMsg=''; memoryErr='';
   memoryStatusLoaded = false;
@@ -280,12 +320,39 @@ export class WorkspacesComponent implements OnInit {
         this.appSettingsDefaults = r.defaults || {};
         this.appSettingsEffective = r.effective || {};
         this.piAgentDir = (r.values && r.values['pi.agentDir']) || '';
+        this.applyWizardSettings(r?.wizard);
         this.applyMemoryStatus(r?.memory);
         this.memoryStatusLoaded = true;
         onLoaded?.();
       },
       error: () => { this.memoryStatusLoaded = true; onLoaded?.(); }
     });
+  }
+  private applyWizardSettings(w: any){
+    const rawModel = String(w?.model || '').trim();
+    if (rawModel.includes('/')) {
+      this.wizardProvider = rawModel.split('/')[0];
+      this.wizardModelId = rawModel.split('/').slice(1).join('/');
+    } else if (rawModel) {
+      const found = this.modelProviders.find(p => p.models.includes(rawModel));
+      this.wizardProvider = found?.provider || '';
+      this.wizardModelId = rawModel;
+    } else {
+      this.wizardProvider = '';
+      this.wizardModelId = '';
+    }
+    const lvl = String(w?.thinkingLevel || '').trim();
+    this.wizardThinkingLevel = (['off', 'low', 'medium', 'high'].includes(lvl) ? lvl : 'medium') as any;
+  }
+  currentWizardModels(): string[] {
+    const p = this.modelProviders.find(x => x.provider === this.wizardProvider);
+    if (p) return p.models;
+    return this.wizardModelId ? [this.wizardModelId] : [];
+  }
+  onWizardProviderChange(){
+    if (!this.wizardProvider) { this.wizardModelId = ''; return; }
+    const ms = this.currentWizardModels();
+    if (!ms.includes(this.wizardModelId)) this.wizardModelId = ms[0] || '';
   }
   private applyMemoryStatus(mem: any){
     this.memoryStatus = mem || null;
@@ -312,9 +379,31 @@ export class WorkspacesComponent implements OnInit {
   saveSettings(){
     this.savingSettings = true; this.settingsMsg=''; this.settingsErr='';
     const v = (this.piAgentDir || '').trim();
-    this.appSettings.update({ piAgentDir: v ? v : null }).subscribe({
-      next: (r: any) => { this.appSettingsDefaults = r.defaults || {}; this.appSettingsEffective = r.effective || {}; this.piAgentDir = (r.values && r.values['pi.agentDir']) || ''; this.savingSettings=false; this.settingsMsg='Configuración guardada.'; setTimeout(()=>this.settingsMsg='', 2500); this.feedback.success('Configuración de Pi guardada.'); },
-      error: (e) => { this.savingSettings=false; this.settingsErr = e?.error?.message || 'No se pudo guardar la configuración.'; this.feedback.error(this.settingsErr); }
+    const wizardModel = (this.wizardProvider && this.wizardModelId)
+      ? `${this.wizardProvider}/${this.wizardModelId}`
+      : (this.wizardModelId ? this.wizardModelId : null);
+    this.appSettings.update({
+      piAgentDir: v ? v : null,
+      wizard: {
+        model: wizardModel,
+        thinkingLevel: wizardModel ? (this.wizardThinkingLevel || 'medium') : null,
+      },
+    }).subscribe({
+      next: (r: any) => {
+        this.appSettingsDefaults = r.defaults || {};
+        this.appSettingsEffective = r.effective || {};
+        this.piAgentDir = (r.values && r.values['pi.agentDir']) || '';
+        this.applyWizardSettings(r?.wizard);
+        this.savingSettings=false;
+        this.settingsMsg='Configuración guardada.';
+        setTimeout(()=>this.settingsMsg='', 2500);
+        this.feedback.success('Configuración general y del Wizard guardadas.');
+      },
+      error: (e) => {
+        this.savingSettings=false;
+        this.settingsErr = e?.error?.message || 'No se pudo guardar la configuración.';
+        this.feedback.error(this.settingsErr);
+      }
     });
   }
 
