@@ -1,0 +1,1 @@
+Delegación bloqueada: "{{TARGET_NICKNAME}}" es un worker efímero de un solo uso. No puedes delegarle con delegate_task ni reutilizarlo. Lanza un nuevo worker efímero con spawn_ephemeral_worker.

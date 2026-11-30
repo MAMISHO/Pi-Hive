@@ -10,7 +10,7 @@ describe('PromptBuilderService migration prompt layers', () => {
   beforeEach(() => {
     const memorySkill = `[SKILL · Memoria inteligente del workspace (MCP)]\ntu primera llamada de herramienta debe ser {{QUERY_TOOL}} (nombre MCP completo), no ls/find/grep/read/bash.\nRelaciones: {{FOCUSED_TOOLS}}. {{STATUS_HINT}} {{MAP_HINT}}\nNo uses nombres cortos. Nunca ejecutes nombres MCP mediante bash.\nSi es insuficiente, refina (1-2) y luego fallback acotado.\n{{WRITE_NOTE}}\nHerramientas de memoria expuestas en esta sesión (nombre MCP completo): {{EXPOSED_TOOLS}}.`;
     builder = new PromptBuilderService({ get: async () => ({ id: 'ws', name: 'landing-template-harness', path: '/tmp/landing-template-harness', role_bindings: '{"orchestration":"worker-id","harness_engineering":"missing"}' } as any) } as any,
-      { systemDefaultContent: '[BASE] rule', chiefDefaultContent: '[CHIEF] rule', memoryExplorationContent: memorySkill, ephemeralDelegationPolicyContent: '[EPHEMERAL_POLICY] delegate multi-file batches', ephemeralExecutionDisciplineContent: '[EPHEMERAL_DISCIPLINE] execute strict brief', memoryBackedDelegationContent: '[MEMORY_BACKED_DELEGATION] delegators own persistent memory', renderChief: (content: string) => content, renderWorkerCoordination: () => '[ROLE] rule' } as any);
+      { systemDefaultContent: '[BASE] rule', chiefDefaultContent: '[CHIEF] rule', memoryExplorationContent: memorySkill, ephemeralDelegationPolicyContent: '[EPHEMERAL_POLICY] delegate multi-file batches', ephemeralExecutionDisciplineContent: '[EPHEMERAL_DISCIPLINE] execute strict brief', memoryBackedDelegationContent: '[MEMORY_BACKED_DELEGATION] delegators own persistent memory', branchCallbackContinuityContent: '## Continuidad en Callbacks de Rama\n- Audita resultado y evidencia: si hay un requisito concreto incumplido o un defecto verificable, delega únicamente esa reparación al responsable de esta rama (Bob).\n- Si la rama cumple pero quedan pasos pendientes en la solicitud raíz, NO cierres el turno respondiendo texto: delega el siguiente paso ahora con delegate_task o spawn_ephemeral_worker.', renderChief: (content: string) => content, renderWorkerCoordination: () => '[ROLE] rule' } as any);
     jest.spyOn((builder as any), 'resolveSystemPrompt').mockResolvedValue('[BASE] rule');
   });
 
@@ -166,10 +166,13 @@ describe('PromptBuilderService migration prompt layers', () => {
     const final = await builder.build({ agent, team: [agent, worker], taskPayload: '[RESULT] Bob asked Pam, added 100, and returned 104.',
       isResumed: true, isDelegationResult: true, isRootUserCallback: true, isRootFinalCallback: true,
       callbackContext: '[DELEGATION | from=Chief | to=Bob]\nAsk Pam what 2+2 is, add 100, and return the result.',
+      origin: { nickname: 'User', rootUserPayload: 'Step 1: ask Bob. Step 2: delegate verification to QA.' },
       sender: { nickname: 'Bob', role: 'WORKER' } });
     expect(final).toContain('[RESULT FINAL DE RAMA, no de la solicitud raíz]');
     expect(final).toContain('si hay un requisito concreto incumplido o un defecto verificable');
     expect(final).toContain('delega únicamente esa reparación al responsable de esta rama (Bob)');
+    expect(final).toContain('NO cierres el turno respondiendo texto: delega el siguiente paso ahora');
+    expect(final).toContain('[SOLICITUD RAÍZ] Step 1: ask Bob. Step 2: delegate verification to QA.');
     expect(final).toContain('Ask Pam what 2+2 is');
     expect(final).not.toContain('[DELEGATION |');
   });

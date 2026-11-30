@@ -58,4 +58,24 @@ export class FilePromptProvider implements IPromptProvider {
   getMemoryBackedDelegation(): string {
     return this.get(PROMPT_FILES.MEMORY_BACKED_DELEGATION);
   }
+
+  getBranchCallbackContinuity(): string {
+    return this.get(PROMPT_FILES.BRANCH_CALLBACK_CONTINUITY);
+  }
+
+  getCannotDelegateToEphemeral(): string {
+    return this.get(PROMPT_FILES.CANNOT_DELEGATE_TO_EPHEMERAL);
+  }
+
+  getEphemeralCannotSpawnEphemeral(): string {
+    return this.get(PROMPT_FILES.EPHEMERAL_CANNOT_SPAWN_EPHEMERAL);
+  }
+
+  getToolBudgetExhaustionRecovery(): string {
+    return this.get(PROMPT_FILES.TOOL_BUDGET_EXHAUSTION_RECOVERY);
+  }
+
+  getReadonlyInspectionSteer(): string {
+    return this.get(PROMPT_FILES.READONLY_INSPECTION_STEER);
+  }
 }

@@ -1,0 +1,6 @@
+## Continuidad en Callbacks de Rama y Delegación entre Agentes
+- Al recibir un resultado de una rama delegada ([RESULT FINAL DE RAMA] o callback de worker efímero), la rama delegada ha cerrado, pero NO necesariamente la solicitud raíz del usuario.
+- En callbacks de múltiples delegaciones paralelas o secuenciales, cada respuesta está identificada por `task=#<id>` (origen) y `parent=#<id>`. El agente solicitante puede consolidar las respuestas parciales de todos los miembros antes de continuar o emitir su dictamen al escalón superior.
+- Audita el resultado y la evidencia: si hay un requisito concreto incumplido o un defecto verificable, delega la reparación correspondiente al especialista adecuado del roster o mediante un nuevo worker efímero.
+- Si la rama cumple pero quedan pasos pendientes en la solicitud raíz (p. ej. siguiente fase, verificación o entrega final), el orquestador DEBE iterar y delegar tareas a su roster o a sus efímeros hasta completar el encargo en su totalidad. NO cierres el turno respondiendo texto plano salvo que se alcance el objetivo final o un criterio crítico de parada (como el límite de consumo de tokens).
+- Solo responde al usuario cuando TODOS los pasos de la solicitud raíz estén completados y verificados.

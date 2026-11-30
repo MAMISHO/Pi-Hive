@@ -9,6 +9,8 @@ export interface IWorkspace {
   role_bindings?: string | null;
   topology_policy?: string | null;
   hitl_enabled: boolean;
+  token_limit_enabled?: boolean | null;
+  max_tokens_per_task?: number | null;
   memory_enabled?: boolean | null;
   created_at: Date | string | null;
 }

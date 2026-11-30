@@ -15,6 +15,11 @@ export class PromptCatalogService {
   get ephemeralDelegationPolicyContent(): string { return this.provider.getEphemeralDelegationPolicy(); }
   get ephemeralExecutionDisciplineContent(): string { return this.provider.getEphemeralExecutionDiscipline(); }
   get memoryBackedDelegationContent(): string { return this.provider.getMemoryBackedDelegation(); }
+  get branchCallbackContinuityContent(): string { return this.provider.getBranchCallbackContinuity(); }
+  get cannotDelegateToEphemeralContent(): string { return this.provider.getCannotDelegateToEphemeral(); }
+  get ephemeralCannotSpawnEphemeralContent(): string { return this.provider.getEphemeralCannotSpawnEphemeral(); }
+  get toolBudgetExhaustionRecoveryContent(): string { return this.provider.getToolBudgetExhaustionRecovery(); }
+  get readonlyInspectionSteerContent(): string { return this.provider.getReadonlyInspectionSteer(); }
 
   renderChief(template: string, teamRoster: string): string {
     return (template || this.chiefDefaultContent).replace('{{TEAM_ROSTER}}', teamRoster);
@@ -22,5 +27,21 @@ export class PromptCatalogService {
 
   renderWorkerCoordination(teamRoster: string): string {
     return this.workerCoordinationContent.replace('{{TEAM_ROSTER}}', teamRoster);
+  }
+
+  renderCannotDelegateToEphemeral(targetNickname: string): string {
+    return this.cannotDelegateToEphemeralContent.replace('{{TARGET_NICKNAME}}', targetNickname);
+  }
+
+  renderEphemeralCannotSpawnEphemeral(): string {
+    return this.ephemeralCannotSpawnEphemeralContent;
+  }
+
+  renderToolBudgetExhaustionRecovery(): string {
+    return this.toolBudgetExhaustionRecoveryContent;
+  }
+
+  renderReadonlyInspectionSteer(count: number): string {
+    return this.readonlyInspectionSteerContent.replace('{{COUNT}}', String(count));
   }
 }

@@ -1,0 +1,1 @@
+⚠️ Has encadenado {{COUNT}} lecturas consecutivas (`read`/`grep`/`ls`/`find`) sin aplicar ningún cambio ni delegar. Detén la exploración pasiva: confía en el brief/evidencia recibida (`evidence_sha256`), consulta `memory_query` (máx 1 vez) si te falta una regla del workspace, y aplica el cambio directamente con `edit`/`write` o delega la microtarea vía `spawn_ephemeral_worker`.

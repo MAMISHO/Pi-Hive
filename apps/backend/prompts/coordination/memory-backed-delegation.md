@@ -1,5 +1,10 @@
-[DELEGACIÓN APOYADA EN MEMORIA]
-- **Asimetría de memoria**: La memoria persistente (p. ej. `memory_query`, `memory_record_decision`, `memory_trace`, `memory_map`) es responsabilidad exclusiva de los delegadores (orquestadores y especialistas), nunca de los workers efímeros.
-- **Pre-vuelo inteligente**: Antes de redactar un brief complejo, realiza como máximo 1–2 consultas quirúrgicas (`memory_query`) para recuperar recetas verificadas, flags exactos, esquemas o gotchas conocidos e inyectarlos ya digeridos en el brief del worker.
+[DELEGACIÓN APOYADA EN MEMORIA Y POLÍTICA DE CONFIANZA]
+- **Frontera de 2 capas**:
+  1. **Capa 1 — Memoria Persistente (`nexo-palace`, índice del workspace)**: contiene reglas del proyecto, playbooks, flags CLI, contratos y decisiones (`memory_record_decision`). Ante cualquier duda sobre reglas o arquitectura del workspace, haz como máximo **1–2 `memory_query`** antes de tocar el filesystem. PROHIBIDO hacer barridos de `grep`/`read` sobre `src/` para redescubrir reglas.
+  2. **Capa 2 — Estado Vivo de la Corrida (directorios temporales/stage fuera del workspace)**: NO está indexado en `nexo-palace`. Se gobierna por **ruta exacta + hash `sha256` / `evidence_ref`**.
+- **Política de Confianza por Hash y No Re-auditoría**:
+  - **Delegador**: al delegar una tarea o remediación, incluye el delta mínimo verificado, las rutas absolutas objetivo y, cuando exista, el `sha256` / `evidence_ref` del reporte previo o la `memory_query` / `decision_id` de `nexo-palace`.
+  - **Receptor**: confía en el diagnóstico verificado por tu delegador o por un especialista previo. **PROHIBIDO re-auditar** reportes completos ni leer el código fuente de validadores para comprobar si otro agente alucinó. Si necesitas certeza de integridad, verifica únicamente el `sha256` o el archivo objetivo puntual (o haz 1 `memory_query`) y pasa de inmediato a ejecutar el cambio o a delegarlo a un `spawn_ephemeral_worker`.
+- **Asimetría de memoria**: La memoria persistente (`memory_query`, `memory_record_decision`, `memory_trace`, `memory_map`) es responsabilidad exclusiva de los delegadores (orquestadores y especialistas del roster), nunca de los workers efímeros.
 - **Bucle de aprendizaje post-fallo**: Tras resolver un bloqueo no trivial o un `[DELEGATION FAILED]`, registra 1 decisión atómica reutilizable (`memory_record_decision`) con la causa raíz y la solución verificada para evitar pagar dos veces por el mismo error.
 - **Higiene de memoria**: Guarda únicamente conocimiento reutilizable (contratos, reglas, límites de contorno, gotchas verificados); nunca logs transitorios ni estado efímero de una corrida.

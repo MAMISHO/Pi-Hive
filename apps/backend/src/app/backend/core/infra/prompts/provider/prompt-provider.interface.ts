@@ -9,4 +9,9 @@ export interface IPromptProvider {
   getEphemeralDelegationPolicy(): string;
   getEphemeralExecutionDiscipline(): string;
   getMemoryBackedDelegation(): string;
+  getBranchCallbackContinuity(): string;
+  getCannotDelegateToEphemeral(): string;
+  getEphemeralCannotSpawnEphemeral(): string;
+  getToolBudgetExhaustionRecovery(): string;
+  getReadonlyInspectionSteer(): string;
 }

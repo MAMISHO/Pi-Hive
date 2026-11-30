@@ -15,6 +15,7 @@ import { IAgentMemoryRepository, IAgentMemoryRepositoryToken } from '../agent-me
 import { IWorkspaceRepository, IWorkspaceRepositoryToken } from '../workspace/domain/repositories/workspace-repository.interface.js';
 import { IdentityResolverService } from './identity-resolver.service.js';
 import { PromptBuilderService } from './prompt-builder.service.js';
+import { PromptCatalogService } from '../../core/infra/prompts/prompt-catalog.service.js';
 import { RunTraceService } from './run-trace.service.js';
 import { DelegationPlannerService } from './delegation-planner.service.js';
 import { DelegationPlanStore } from './delegation-plan.store.js';
@@ -22,10 +23,12 @@ import { AppSettingsService } from '../app-settings/app-settings.service.js';
 import { NexoPalaceMemoryService } from '../memory-mcp/nexo-palace-memory.service.js';
 import { buildReceiverScopedInstruction } from './delegation-instruction.js';
 import { detectCopyPasteInstruction } from './delegation-instruction-guard.js';
+import { evaluateDelegationLoopGuard } from './delegation-loop-guard.js';
 import { explicitlyRequestsAgent } from './delegation-plan-validation.js';
 import { allowedToolsForTaskFlow, buildActiveRootGoalBlock, buildPlannerRoster, canPlanDelegation, explicitRecipientFromRequest, formatDelegationProgressSummary, selectCallbackInstruction } from './delegation-runtime-policy.js';
 import { spawnEphemeralWorker, ephemeralFanInCoordinator, type ThinkingLevel } from './ephemeral-worker.js';
 import { normalizeToolList, shouldEnforceAcpIsolation } from './tool-normalization.js';
+import { buildPassiveInspectionRecoveryNudge, buildPrematureClosureNudge, evaluatePrematureRootClosure } from './turn-recovery-guards.js';
 import { taskEventEmitter } from '../task-queue/infra/persistence/sequalize/entities/task-queue.schema.js';
 import { AgentStatus } from '../agent/domain/models/agent-status.enum.js';
 import { AgentSessionHistoryEntity } from '../session-history/infra/persistence/sequalize/entities/agent-session-history.schema.js';
@@ -52,6 +55,7 @@ export class AgentRunnerService implements OnModuleInit {
     @Inject(IWorkspaceRepositoryToken) private workspaceRepository: IWorkspaceRepository,
     @Inject(IdentityResolverService) private identityResolverService: IdentityResolverService,
     @Inject(PromptBuilderService) private promptBuilder: PromptBuilderService,
+    @Inject(PromptCatalogService) private promptCatalog: PromptCatalogService,
     @Inject(RunTraceService) private trace: RunTraceService,
     @Inject(DelegationPlannerService) private delegationPlanner: DelegationPlannerService,
     @Inject(DelegationPlanStore) private planStore: DelegationPlanStore,
@@ -521,6 +525,9 @@ export class AgentRunnerService implements OnModuleInit {
           if (isProgressCb) {
             return { content: [{ type: 'text' as const, text: `Callback [DELEGATION PROGRESS] (state=PROGRESS, request en curso): registra el avance y espera el [DELEGATION RESULT] final de esa request/branch; no delegues ni crees tareas en esta subcadena.` }], details: { taskId: 0 } };
           }
+          if (target.is_ephemeral) {
+            return { content: [{ type: 'text' as const, text: this.promptCatalog.renderCannotDelegateToEphemeral(target.nickname) }], details: { taskId: 0, blocked: true, reason: 'cannot_delegate_to_ephemeral' } } as any;
+          }
           if (!isFinalResultCb && target.id === senderOfThisTask && senderOfThisTask !== 'user') {
             const senderNick = sender?.nickname || params.target_agent_nickname;
             const text = `Delegación bloqueada: ${senderNick} es el remitente de esta solicitud y ya te pidió lo que necesita. No delegues al remitente: crearías una orden nueva y un eco. Responde en ESTE turno, de forma directa y concisa, el dato/acción que ${senderNick} espera de ti; el runtime entregará tu respuesta a ${senderNick} como [DELEGATION RESULT]. Si para completar tu parte necesitas la acción de un TERCERO distinto de ${senderNick}, delega solo a ese tercero.`;
@@ -614,11 +621,40 @@ export class AgentRunnerService implements OnModuleInit {
               planSlice = '\n\n[PLAN_SLICE · tu parte asignada, todos PENDING, ejecuta en orden el primero pendiente]\n' + planStore.formatForAgent(pForSlice, target.nickname, nextDepthCapped);
             }
           }
-          const delegatedPayload = `[DELEGATION | from=${agent.nickname}(${agent.role}, id=${agent.id}) | to=${target.nickname}(${target.role}) | task->new | ${reqTag} | ${rootTag} | parent=#${currentTaskId} | depth=${nextDepthCapped} | branch=${nextBranch} | chain_origin=${originTag}]\n${instructionForTarget}${planSlice}`;
+          let evidenceTag = '';
+          try {
+            const evRaw = (task as any).evidence_json;
+            const evObj = typeof evRaw === 'string' ? JSON.parse(evRaw) : evRaw;
+            if (evObj?.sha256) evidenceTag = ` | evidence_sha256=${String(evObj.sha256).slice(0, 12)}`;
+          } catch { /* ignore malformed evidence_json */ }
+          const delegatedPayload = `[DELEGATION | from=${agent.nickname}(${agent.role}, id=${agent.id}) | to=${target.nickname}(${target.role}) | task->new | ${reqTag} | ${rootTag} | parent=#${currentTaskId} | depth=${nextDepthCapped} | branch=${nextBranch} | chain_origin=${originTag}${evidenceTag}]\n${instructionForTarget}${planSlice}`;
           const currentP2pRound = Number((task as any).p2p_round || 0);
           const nextP2pRound = (target.id === (task as any).sender_agent_id) ? currentP2pRound + 1 : currentP2pRound;
           const rootTaskIdVal = originCtx?.rootTaskId ? Number(originCtx.rootTaskId) : Number(task.id);
           const nextSeq = Number((task as any).sequence_no || 0) + 1;
+
+          const allRootTasks = await taskQueueRepository.getAll().catch(() => []);
+          const wsTokenLimitOff = (workspace as any)?.token_limit_enabled === false;
+          const loopGuard = evaluateDelegationLoopGuard({
+            rootTaskId: rootTaskIdVal,
+            targetAgentId: target.id,
+            targetLabel: target.nickname,
+            instruction: instructionForTarget,
+            nextP2pRound,
+            rootTasks: allRootTasks,
+            limits: wsTokenLimitOff ? { maxTokensPerRoot: Number.MAX_SAFE_INTEGER } : undefined,
+          });
+          if (!loopGuard.allowed) {
+            traceService.record({
+              ...runCtx,
+              eventType: 'delegation_loop_guard_blocked',
+              eventData: { target: target.nickname, reason: loopGuard.reason, ...loopGuard.metrics },
+            }).catch(() => {});
+            return {
+              content: [{ type: 'text' as const, text: loopGuard.message || 'Delegación bloqueada por guardrail anti-bucle.' }],
+              details: { taskId: 0, blocked: true, reason: loopGuard.reason, ...loopGuard.metrics },
+            } as any;
+          }
 
           const newTask = await taskQueueRepository.add({
             sender_agent_id: senderAgentId,
@@ -672,9 +708,34 @@ export class AgentRunnerService implements OnModuleInit {
           if (flowNow === 'delegation_progress') {
             return { content: [{ type: 'text' as const, text: 'Callback [DELEGATION PROGRESS] (state=PROGRESS, request en curso): espera el [DELEGATION RESULT] final antes de lanzar workers efímeros.' }], details: { taskId: 0, blocked: true } } as any;
           }
+          if (agent.is_ephemeral) {
+            return { content: [{ type: 'text' as const, text: this.promptCatalog.renderEphemeralCannotSpawnEphemeral() }], details: { taskId: 0, blocked: true, reason: 'ephemeral_cannot_spawn_ephemeral' } } as any;
+          }
           try {
             const effectivePlanRef = activePlanRef != null ? activePlanRef : ((task as any).plan_ref ?? null);
             const rootTaskIdVal = originCtx?.rootTaskId ? Number(originCtx.rootTaskId) : Number(task.id);
+            const allRootTasks = await taskQueueRepository.getAll().catch(() => []);
+            const wsTokenLimitOff = (workspace as any)?.token_limit_enabled === false;
+            const loopGuard = evaluateDelegationLoopGuard({
+              rootTaskId: rootTaskIdVal,
+              targetAgentId: `ephemeral:${params.name}`,
+              targetLabel: params.name,
+              instruction: params.instruction,
+              nextP2pRound: 0,
+              rootTasks: allRootTasks,
+              limits: wsTokenLimitOff ? { maxTokensPerRoot: Number.MAX_SAFE_INTEGER } : undefined,
+            });
+            if (!loopGuard.allowed) {
+              traceService.record({
+                ...runCtx,
+                eventType: 'ephemeral_loop_guard_blocked',
+                eventData: { target: params.name, reason: loopGuard.reason, ...loopGuard.metrics },
+              }).catch(() => {});
+              return {
+                content: [{ type: 'text' as const, text: loopGuard.message || 'Spawn efímero bloqueado por guardrail anti-bucle.' }],
+                details: { taskId: 0, blocked: true, reason: loopGuard.reason, ...loopGuard.metrics },
+              } as any;
+            }
             const originForHeader = originCtx?.origin;
             const originTag = originForHeader ? `${originForHeader.nickname}${originForHeader.role ? `(${originForHeader.role})` : ''}` : undefined;
             const rootTag = originCtx?.rootTaskId ? `origin=#${originCtx.rootTaskId}` : `origin=#${task.id}`;
@@ -969,12 +1030,12 @@ export class AgentRunnerService implements OnModuleInit {
         && (callbackFinalFlag === true || callbackFinalFlag === 1 || callbackFinalFlag === '1')
         && (!activePlan || activePlan.state !== 'active')
         && task.task_flow !== 'delegation_failed';
-      if (isRootFinalCallback && !explicitChiefRecipient && sender?.role !== 'USER') {
-        // A no-plan root result belongs to the agent that just closed this branch.
-        // Audits may request a correction there; they must not bypass it to reopen
-        // already completed sub-delegations.
-        explicitChiefRecipient = sender?.nickname || null;
-      }
+      const senderIsEphemeral = senderAgent?.is_ephemeral === true;
+      // Note: Do NOT pin explicitChiefRecipient to the callback sender on isRootFinalCallback.
+      // In multi-stage pipelines without a formal plan, the Chief must be free to hand off
+      // to the next stage specialist (e.g., Human Review Surrogate, Extension Curator, Verifier)
+      // instead of being locked to the previous stage's sender.
+      void senderIsEphemeral;
       const activePlanBlock = activePlan
         ? (activePlan.schema === 'v2' ? planStore.formatForAgent(activePlan, agent.nickname, Number((task as any).depth ?? 0)) : planStore.formatForPrompt(activePlan))
         : null;
@@ -1263,9 +1324,23 @@ export class AgentRunnerService implements OnModuleInit {
           provider: resolved.provider, modelId: resolved.modelId, model: resolved.raw,
           turn: usageTurns, usage: u, totals: JSON.parse(JSON.stringify(runUsageTotals)), emittedAt: Date.now(),
         });
-        const maxTokensPerTask = Number(
-          process.env.PI_HIVE_MAX_TOKENS_PER_TASK || (agent.is_ephemeral ? 800_000 : 1_200_000),
-        );
+        const wsTokenLimitEnabled = (workspace as any)?.token_limit_enabled;
+        const wsMaxTokens = (workspace as any)?.max_tokens_per_task;
+
+        let maxTokensPerTask: number;
+        if (wsTokenLimitEnabled === false) {
+          // Si el workspace tiene desactivado el límite de tokens, no hay tope (ilimitado)
+          maxTokensPerTask = 0;
+        } else if (wsTokenLimitEnabled === true && Number(wsMaxTokens) > 0) {
+          // Límite explícitamente configurado en el workspace
+          maxTokensPerTask = Number(wsMaxTokens);
+        } else if (process.env.PI_HIVE_MAX_TOKENS_PER_TASK !== undefined) {
+          maxTokensPerTask = Number(process.env.PI_HIVE_MAX_TOKENS_PER_TASK);
+        } else {
+          // Por defecto: 800_000 para efímeros, 1_200_000 para estándar
+          maxTokensPerTask = agent.is_ephemeral ? 800_000 : 1_200_000;
+        }
+
         if (maxTokensPerTask > 0 && runUsageTotals.totalTokens >= maxTokensPerTask) {
           triggerDoomLoop(`Presupuesto de tokens agotado (${runUsageTotals.totalTokens.toLocaleString()}/${maxTokensPerTask.toLocaleString()} tokens en una sola tarea). Corte preventivo para evitar consumo descontrolado.`);
         }
@@ -1295,9 +1370,17 @@ export class AgentRunnerService implements OnModuleInit {
       // Detects actual lack of progress (repeated identical calls, consecutive errors, or repeated identical errors)
       // instead of relying on a short blind wall-clock timeout that kills healthy long-running tasks.
       let doomLoopReason: string | null = null;
+      let acpIsolationViolated = false;
+      let acpIsolationRecovered = false;
+      let toolBudgetExhaustedTripped = false;
+      let toolBudgetExhaustedRecovered = false;
+      let passiveInspectionTripped = false;
+      let passiveInspectionRecovered = false;
+      let prematureClosureRecovered = false;
       let activeAbortTrigger: ((reason: string) => void) | null = null;
       let consecutiveToolErrors = 0;
       let sourceInspectionDetours = 0;
+      let readonlyInspectionStreak = 0;
       const recentCallSignatures: string[] = [];
       const recentErrorSignatures: string[] = [];
       const normalizeSig = (val: any, maxLen = 200) => {
@@ -1338,10 +1421,13 @@ export class AgentRunnerService implements OnModuleInit {
                 : 35),
           );
           if (maxToolCallsPerTurn > 0 && toolCallsUnique >= maxToolCallsPerTurn) {
+            if (!agent.is_ephemeral && !toolBudgetExhaustedRecovered) {
+              toolBudgetExhaustedTripped = true;
+            }
             triggerDoomLoop(`Presupuesto de herramientas agotado (${toolCallsUnique}/${maxToolCallsPerTurn} llamadas en un solo turno sin cerrar la tarea). Escala al orquestador para evitar desvío o consumo excesivo de tokens.`);
             return;
           }
-          // Reset passive-shell detour counter whenever the agent makes real progress with write/edit/delegation tools
+          // Reset passive-shell & readonly-inspection counters whenever the agent makes real progress
           if (
             toolName === 'write' ||
             toolName === 'edit' ||
@@ -1349,6 +1435,25 @@ export class AgentRunnerService implements OnModuleInit {
             toolName === 'spawn_ephemeral_worker'
           ) {
             sourceInspectionDetours = 0;
+            readonlyInspectionStreak = 0;
+          } else if (category === 'memory') {
+            readonlyInspectionStreak = 0;
+          } else if (['read', 'grep', 'ls', 'find'].includes(toolName) && !agent.is_ephemeral) {
+            readonlyInspectionStreak += 1;
+            if (readonlyInspectionStreak === 8) {
+              const steerMsg = this.promptCatalog.renderReadonlyInspectionSteer(readonlyInspectionStreak);
+              this.trace.record({
+                runId,
+                agentId: agent.id,
+                eventType: 'readonly_inspection_warning',
+                taskId: task.id,
+                workspaceId,
+                eventData: { count: readonlyInspectionStreak, toolName },
+              }).catch(() => {});
+              if (typeof (session as any)?.steer === 'function') {
+                Promise.resolve((session as any).steer(steerMsg)).catch(() => {});
+              }
+            }
           }
           // Generic guard against repetitive read-only shell inspection loops (cat/grep/sed/git show/node -e readFileSync without progress)
           if (toolName === 'bash') {
@@ -1375,6 +1480,7 @@ export class AgentRunnerService implements OnModuleInit {
                 }
               }
               if (sourceInspectionDetours >= 5) {
+                passiveInspectionTripped = true;
                 triggerDoomLoop(`Desvío detectado: ${sourceInspectionDetours} comandos consecutivos de inspección pasiva vía shell sin avanzar en la tarea. Escala al orquestador o usa el CLI/herramientas dedicadas.`);
                 return;
               }
@@ -1503,9 +1609,10 @@ export class AgentRunnerService implements OnModuleInit {
             const normalizedSessionTools = normalizeToolList(sessionTools);
             if (
               shouldEnforceAcpIsolation(agent, normalizedSessionTools) &&
-              /\[Antigravity tool:\s*(?!pi-bridge_pi_(?:delegate_task|plan_delegation|memory_)|memory_)[^\]]*(?:node\s+-e|bash|sh\s|rm\s|cat\s|sed\s|grep\s|writeFileSync|fs\.)/i.test(ame.delta)
+              /\[Antigravity tool:\s*(?!pi-bridge_pi_(?:delegate_task|plan_delegation|spawn_ephemeral_worker|memory_)|memory_)[^\]]*(?:node\s+-e|bash|sh\s|rm\s|cat\s|sed\s|grep\s|writeFileSync|fs\.|view_file|read_file|run_command|edit_file|write_file|write_to_file|replace_file_content)/i.test(ame.delta)
             ) {
-              triggerDoomLoop('Violación de aislamiento ACP: el orquestador intentó ejecutar comandos nativos de shell/archivo fuera de sus permisos (solo se permite delegar y consultar memoria).');
+              acpIsolationViolated = true;
+              triggerDoomLoop('Violación de aislamiento ACP: el orquestador intentó ejecutar comandos nativos de shell/archivo fuera de sus permisos (solo se permite delegar, lanzar efímeros y consultar memoria).');
             }
             agentEventEmitter.emit('agent:stream:text', { agentId: agent.id, workspaceId, taskId: task.id, runId, seq: ++seq, delta: ame.delta, kind: 'thinking', emittedAt: Date.now() });
             this.trace.thinking(runId, agent.id, workspaceId, task.id, ame.delta.length).catch(() => {});
@@ -1603,9 +1710,88 @@ export class AgentRunnerService implements OnModuleInit {
       };
 
       await runPromptOnce(promptText);
+      // Auto-recovery on ACP isolation violation: instead of leaving the root task in HOLD,
+      // abort the stray native shell/file call and give the orchestrator 1 strict corrective nudge
+      // instructing it to use spawn_ephemeral_worker or delegate_task.
+      if (acpIsolationViolated && !acpIsolationRecovered && !delegatedThisRun) {
+        acpIsolationRecovered = true;
+        acpIsolationViolated = false;
+        doomLoopReason = null;
+        runError = null;
+        lastStopReason = null;
+        lastErrorMessage = null;
+        console.warn(`[AgentRunner] acp_isolation_recovery task=${task.id} run=${runId} agent=${agent.nickname} (nudging once to use delegate_task / spawn_ephemeral_worker)`);
+        this.trace.record({ runId, agentId: agent.id, eventType: 'acp_isolation_recovery', taskId: task.id, workspaceId, eventData: { retry: true } }).catch(() => {});
+        agentEventEmitter.emit('agent:run:warning', { agentId: agent.id, workspaceId, taskId: task.id, runId, code: 'acp_isolation_recovery', message: 'Native shell/file tool intercepted; auto-nudging orchestrator to delegate via spawn_ephemeral_worker or delegate_task', emittedAt: Date.now() });
+        discardStreamingEvents = true;
+        thinkBuf = '';
+        discardStreamingEvents = false;
+        await runPromptOnce(
+          `[SYSTEM CORRECTION · aislamiento ACP]\n` +
+          `Tu intento de usar una herramienta nativa de archivo/shell fue interceptado y bloqueado.\n` +
+          `REGLA ESTRICTA: Como orquestador NO tienes permisos de archivo ni shell. Si necesitas leer un archivo, inspeccionar un log o ejecutar un comando acotado, DEBES hacerlo vía \`spawn_ephemeral_worker\` (con brief en 4 bloques y salida concisa) o delegar el tramo completo al especialista vía \`delegate_task\`.\n` +
+          `Actúa AHORA usando únicamente \`delegate_task\`, \`spawn_ephemeral_worker\`, \`plan_delegation\` o \`memory_*\` para continuar el flujo sin detenerte.`,
+        );
+      }
+      // Auto-recovery on tool budget exhaustion for non-ephemeral roster workers:
+      // Instead of failing immediately to the orchestrator, give the roster specialist 1 corrective nudge
+      // to delegate the microtask to an ephemeral worker via spawn_ephemeral_worker.
+      if (toolBudgetExhaustedTripped && !toolBudgetExhaustedRecovered && !delegatedThisRun && !agent.is_ephemeral) {
+        toolBudgetExhaustedRecovered = true;
+        toolBudgetExhaustedTripped = false;
+        doomLoopReason = null;
+        runError = null;
+        lastStopReason = null;
+        lastErrorMessage = null;
+        console.warn(`[AgentRunner] tool_budget_recovery task=${task.id} run=${runId} agent=${agent.nickname} (nudging once to delegate microtask via spawn_ephemeral_worker)`);
+        this.trace.record({ runId, agentId: agent.id, eventType: 'tool_budget_recovery', taskId: task.id, workspaceId, eventData: { retry: true } }).catch(() => {});
+        agentEventEmitter.emit('agent:run:warning', { agentId: agent.id, workspaceId, taskId: task.id, runId, code: 'tool_budget_recovery', message: 'Tool budget limit hit; auto-nudging roster specialist to delegate microtask to an ephemeral worker', emittedAt: Date.now() });
+        discardStreamingEvents = true;
+        thinkBuf = '';
+        discardStreamingEvents = false;
+        await runPromptOnce(this.promptCatalog.renderToolBudgetExhaustionRecovery());
+      }
+      // Auto-recovery on passive shell inspection stall: give the worker 1 decisive action nudge before HOLD.
+      if (passiveInspectionTripped && !passiveInspectionRecovered && !delegatedThisRun) {
+        passiveInspectionRecovered = true;
+        passiveInspectionTripped = false;
+        sourceInspectionDetours = 0;
+        doomLoopReason = null;
+        runError = null;
+        lastStopReason = null;
+        lastErrorMessage = null;
+        console.warn(`[AgentRunner] passive_inspection_recovery task=${task.id} run=${runId} agent=${agent.nickname} (nudging once to take concrete action)`);
+        this.trace.record({ runId, agentId: agent.id, eventType: 'passive_inspection_recovery', taskId: task.id, workspaceId, eventData: { retry: true } }).catch(() => {});
+        agentEventEmitter.emit('agent:run:warning', { agentId: agent.id, workspaceId, taskId: task.id, runId, code: 'passive_inspection_recovery', message: 'Passive shell inspection limit hit; auto-nudging worker to execute or report concrete block', emittedAt: Date.now() });
+        discardStreamingEvents = true;
+        thinkBuf = '';
+        discardStreamingEvents = false;
+        await runPromptOnce(buildPassiveInspectionRecoveryNudge());
+      }
       let text = assistantText.trim();
       // Only treat settledAborted as a user stop when NOT triggered by our own timeout / doom-loop abort.
       stopped = !this.activeSessions.has(agent.id) || (settledAborted && !turnTimedOut);
+      // Guard against premature root closure by CHIEF when open failures remain unaddressed
+      const prematureVerdict = evaluatePrematureRootClosure({
+        agentRole: agent.role,
+        delegatedThisRun,
+        responseText: text,
+        alreadyRecovered: prematureClosureRecovered,
+        stopped,
+        hasError: Boolean(runError || lastErrorMessage || lastStopReason === 'error' || turnTimedOut),
+      });
+      if (prematureVerdict.shouldNudge) {
+        prematureClosureRecovered = true;
+        console.warn(`[AgentRunner] premature_closure_recovery task=${task.id} run=${runId} agent=${agent.nickname} reason=${prematureVerdict.reason}`);
+        this.trace.record({ runId, agentId: agent.id, eventType: 'premature_closure_recovery', taskId: task.id, workspaceId, eventData: { reason: prematureVerdict.reason, signals: prematureVerdict.matchedSignals } }).catch(() => {});
+        agentEventEmitter.emit('agent:run:warning', { agentId: agent.id, workspaceId, taskId: task.id, runId, code: 'premature_closure_recovery', message: prematureVerdict.reason || 'Premature root closure blocked; nudging CHIEF to delegate remediation', emittedAt: Date.now() });
+        discardStreamingEvents = true;
+        thinkBuf = '';
+        discardStreamingEvents = false;
+        await runPromptOnce(buildPrematureClosureNudge(prematureVerdict.matchedSignals));
+        text = assistantText.trim();
+        stopped = !this.activeSessions.has(agent.id) || (settledAborted && !turnTimedOut);
+      }
       // Guard: model exhausted output (stopReason=length) with no actionable result and no delegation -> 1 concise nudge retry
       if (!stopped && !turnTimedOut && !runError && !lastErrorMessage && lastStopReason !== 'error' && lastStopReason === 'length' && !text && !delegatedThisRun) {
         retryNudged = true;
@@ -1686,7 +1872,8 @@ export class AgentRunnerService implements OnModuleInit {
             return;
           }
           try {
-            const failDepth = Math.max(0, Number((task as any).depth ?? 0));
+            // Pop one call-stack frame when returning a failure callback to the delegator
+            const failDepth = Math.max(0, Number((task as any).depth ?? 0) - 1);
             const failPath = String((task as any).depth_path || `${task.id}`);
             const failSummary = `${String(failureMessage || '').slice(0, 800)}`;
             let failPayload = `[DELEGATION FAILED from ${agent.nickname} | state=FAILED | reason=${failureCode} | task=#${task.id} | parent=#${(task as any).parent_task_id ?? '-'} | depth=${failDepth}]\n${failSummary}\n\nAcción sugerida: evalúa el error/bucle y decide si reintentar con instrucciones ajustadas, cambiar estrategia o escalar al usuario.`;
@@ -1894,7 +2081,8 @@ export class AgentRunnerService implements OnModuleInit {
               }
             }
 
-            const originDepth = Math.max(0, Number((origin as any)?.depth ?? (task as any).depth ?? 0));
+            // Pop one call-stack frame when returning a result callback to the origin delegator
+            const originDepth = Math.max(0, Number((origin as any)?.depth ?? (task as any).depth ?? 0) - 1);
             const originPath = String((origin as any)?.depth_path || (task as any).depth_path || `/root/${agent.nickname}`);
 
             if (!delegatedThisRun) {
@@ -1905,7 +2093,7 @@ export class AgentRunnerService implements OnModuleInit {
                   const cbPlanRef = await resolvePlanRefForCallback(origin || task);
                   let finalResponseText = responseText;
                   let evidenceMeta: any = null;
-                  if (responseText.length > 1000) {
+                  if (responseText.length > 4000) {
                     try {
                       const evidenceDir = path.join(cwd, '.pi-hive', 'evidence');
                       if (!fs.existsSync(evidenceDir)) fs.mkdirSync(evidenceDir, { recursive: true });
@@ -1913,8 +2101,8 @@ export class AgentRunnerService implements OnModuleInit {
                       fs.writeFileSync(evPath, responseText, 'utf8');
                       const sha = createHash('sha256').update(responseText).digest('hex');
                       evidenceMeta = { path: evPath, sha256: sha, bytes: responseText.length };
-                      const summarySlice = responseText.slice(0, 300).replace(/\s+/g, ' ').trim();
-                      finalResponseText = `${summarySlice}...\n[EVIDENCIA COMPLETA: ${evPath} (sha256=${sha.slice(0, 12)}...)]`;
+                      const summarySlice = responseText.slice(0, 2500).trim();
+                      finalResponseText = `${summarySlice}\n...\n[EVIDENCIA COMPLETA: ${evPath} (sha256=${sha.slice(0, 12)}...)]`;
                     } catch {}
                   }
 
@@ -1962,14 +2150,15 @@ export class AgentRunnerService implements OnModuleInit {
               this.trace.record({ runId, agentId: agent.id, eventType: 'delegation_waiting_subchain', taskId: task.id, workspaceId, eventData: { depth: (task as any).depth ?? 0 } }).catch(() => {});
             }
           } else {
-            const cbDepth = Math.max(0, parentDepth);
+            // Pop one call-stack frame when returning a direct result callback to the delegator
+            const cbDepth = Math.max(0, parentDepth - 1);
             if (!delegatedThisRun) {
               const key = `${workspaceId}|${task.sender_agent_id}|${task.id}|delegation_result|1|direct`;
               if (shouldEnqueueCallback(key)) {
                 const cbPlanRef = await resolvePlanRefForCallback(task);
                 let finalDirectResponse = responseText;
                 let directEvidenceMeta: any = null;
-                if (responseText.length > 1000) {
+                if (responseText.length > 4000) {
                   try {
                     const evidenceDir = path.join(cwd, '.pi-hive', 'evidence');
                     if (!fs.existsSync(evidenceDir)) fs.mkdirSync(evidenceDir, { recursive: true });
@@ -1977,8 +2166,8 @@ export class AgentRunnerService implements OnModuleInit {
                     fs.writeFileSync(evPath, responseText, 'utf8');
                     const sha = createHash('sha256').update(responseText).digest('hex');
                     directEvidenceMeta = { path: evPath, sha256: sha, bytes: responseText.length };
-                    const summarySlice = responseText.slice(0, 300).replace(/\s+/g, ' ').trim();
-                    finalDirectResponse = `${summarySlice}...\n[EVIDENCIA COMPLETA: ${evPath} (sha256=${sha.slice(0, 12)}...)]`;
+                    const summarySlice = responseText.slice(0, 2500).trim();
+                    finalDirectResponse = `${summarySlice}\n...\n[EVIDENCIA COMPLETA: ${evPath} (sha256=${sha.slice(0, 12)}...)]`;
                   } catch {}
                 }
 

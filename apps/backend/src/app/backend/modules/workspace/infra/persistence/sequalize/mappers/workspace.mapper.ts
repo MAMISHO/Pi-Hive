@@ -15,6 +15,8 @@ export class WorkspaceMapper {
       role_bindings: raw.role_bindings ?? null,
       topology_policy: raw.topology_policy ?? null,
       hitl_enabled: raw.hitl_enabled === true || raw.hitl_enabled === 1,
+      token_limit_enabled: raw.token_limit_enabled != null ? (raw.token_limit_enabled === true || raw.token_limit_enabled === 1) : null,
+      max_tokens_per_task: raw.max_tokens_per_task != null ? Number(raw.max_tokens_per_task) : null,
       memory_enabled: raw.memory_enabled != null ? (raw.memory_enabled === true || raw.memory_enabled === 1) : null,
       created_at: raw.created_at ?? null,
     };
@@ -32,6 +34,8 @@ export class WorkspaceMapper {
       role_bindings: workspace.role_bindings ?? null,
       topology_policy: workspace.topology_policy ?? null,
       hitl_enabled: workspace.hitl_enabled ?? false,
+      token_limit_enabled: workspace.token_limit_enabled != null ? (workspace.token_limit_enabled === true) : null,
+      max_tokens_per_task: workspace.max_tokens_per_task != null ? Number(workspace.max_tokens_per_task) : null,
       memory_enabled: workspace.memory_enabled != null ? (workspace.memory_enabled === true) : null,
       created_at: workspace.created_at ? new Date(workspace.created_at as any) : undefined,
     } as any;

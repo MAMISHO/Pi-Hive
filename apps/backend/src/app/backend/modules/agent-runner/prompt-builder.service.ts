@@ -249,12 +249,18 @@ export class PromptBuilderService {
       delegationNote = `\n[PROGRESS state=PROGRESS] Registra avance y espera RESULT final; no concluyas ni delegues en esta subcadena.`;
     } else if (flow === 'result') {
       const activeInstruction = stripDelegationEnvelope(String(params.callbackContext || '')).replace(/\s+/g, ' ').trim().slice(0, 300);
+      const rootGoal = params.isRootFinalCallback && origin?.rootUserPayload
+        ? stripDelegationEnvelope(String(origin.rootUserPayload)).replace(/\s+/g, ' ').trim().slice(0, 300)
+        : '';
+      const rootGoalSuffix = rootGoal && rootGoal !== activeInstruction
+        ? `\n[SOLICITUD RAÍZ] ${rootGoal}`
+        : '';
       delegationNote = hasPlan
         ? `\n[RESULT state=FINAL] Integra el dato en el tracking y avanza al siguiente paso. Si completó o PARADA, entrega resultado final al solicitante.`
         : params.isRootUserCallback
           ? params.isRootFinalCallback
-          ? `\n[RESULT FINAL DE RAMA, no de la solicitud raíz] Encargo: ${activeInstruction || '(activo)'}. Audita resultado y evidencia: si hay un requisito concreto incumplido o un defecto verificable, delega únicamente esa reparación al responsable de esta rama (${params.sender?.nickname || 'remitente'}). Si cumple, responde al usuario.`
-          : `\n[RESULT CALLBACK en raíz] Encargo: ${activeInstruction || '(activo)'}. Si completó, responde al usuario y verifica la evidencia; si falta paso, avanza.`
+          ? `\n[RESULT FINAL DE RAMA, no de la solicitud raíz] Encargo: ${activeInstruction || '(activo)'}. ${this.prompts.branchCallbackContinuityContent.trim().replace(/^##\s*[^\n]+\n?/, '').replace(/\n-/g, ' -')}${rootGoalSuffix}`
+          : `\n[RESULT CALLBACK en raíz] Encargo: ${activeInstruction || '(activo)'}. Si falta algún paso de la solicitud raíz, NO cierres respondiendo texto: avanza delegando el siguiente paso ahora. Solo si completó todo, responde al usuario y verifica la evidencia.`
           : `\n[RESULT FINAL] Encargo: ${activeInstruction || '(activo)'}. Devuelve el resultado al remitente o ejecuta el siguiente paso permitido.`;
     }
     const senderLine = sender ? ` Remitente: ${sender.nickname}${sender.role ? ` (${sender.role})` : ''}.` : '';

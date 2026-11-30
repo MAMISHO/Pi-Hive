@@ -41,29 +41,29 @@ export class TaskQueueEntity extends Model<ITaskQueue> {
   declare id: number;
 
   @Column(DataType.STRING)
-  sender_agent_id: string;
+  declare sender_agent_id: string;
 
   @Column(DataType.STRING)
-  receiver_agent_id: string;
+  declare receiver_agent_id: string;
 
   @Column(DataType.TEXT)
-  payload: string;
+  declare payload: string;
 
   @Column(DataType.STRING)
-  status: TaskStatus;
+  declare status: TaskStatus;
 
   @ForeignKey(() => TaskQueueEntity)
   @Column(DataType.INTEGER)
-  parent_task_id: number | null;
+  declare parent_task_id: number | null;
 
   @BelongsTo(() => TaskQueueEntity, 'parent_task_id')
-  parentTask: TaskQueueEntity;
+  declare parentTask: TaskQueueEntity;
 
   @Column(DataType.TEXT)
-  response: string | null;
+  declare response: string | null;
 
   @Column({ type: DataType.STRING, allowNull: true })
-  workspace_id: string | null;
+  declare workspace_id: string | null;
 
   @Column({ type: DataType.STRING, allowNull: true, defaultValue: 'direct' })
   declare task_flow: string | null;

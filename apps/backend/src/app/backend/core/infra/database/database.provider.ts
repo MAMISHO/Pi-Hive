@@ -65,8 +65,13 @@ export const databaseProviders = [
           }
         } catch (e) { console.warn('[DB] default prompt seed/refresh:', (e as any)?.message || e); }
 
-        // Backfill: ensure workspaces have HITL default false / prompt binding null (alter handles columns)
-        // Existing agents without workspace are left as-is (legacy); new flows require workspace.
+        // Backfill / migration: ensure workspaces have new columns in SQLite (alter handles partially in SQLite)
+        try {
+          await sequelize.query('ALTER TABLE workspaces ADD COLUMN token_limit_enabled BOOLEAN DEFAULT NULL;');
+        } catch {}
+        try {
+          await sequelize.query('ALTER TABLE workspaces ADD COLUMN max_tokens_per_task INTEGER DEFAULT NULL;');
+        } catch {}
       } catch (error) {
         console.error('Unable to connect to the database:', error);
       }

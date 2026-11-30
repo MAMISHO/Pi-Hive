@@ -1,0 +1,1 @@
+Spawn efímero bloqueado: como worker efímero NO tienes permisos para generar otros subagentes efímeros (profundidad máxima alcanzada en efímeros). Resuelve tu tarea directamente y devuelve el resultado a tu invocador.

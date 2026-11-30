@@ -53,7 +53,7 @@ export class WorkspaceController {
   }
 
   @Post()
-  async create(@Body() body: { name: string; path: string; hitl_enabled?: boolean; workspace_prompt?: string | null; memory_enabled?: boolean | null }): Promise<any> {
+  async create(@Body() body: { name: string; path: string; hitl_enabled?: boolean; workspace_prompt?: string | null; memory_enabled?: boolean | null; token_limit_enabled?: boolean | null; max_tokens_per_task?: number | null }): Promise<any> {
     await this.deactivateAll();
     const memStatus = this.memory ? await this.memory.getSanitizedStatus() : null;
     const hasExplicit = body && Object.prototype.hasOwnProperty.call(body, 'memory_enabled') && body.memory_enabled !== null && body.memory_enabled !== undefined;
@@ -66,6 +66,8 @@ export class WorkspaceController {
       hitl_enabled: body.hitl_enabled ?? false,
       active_system_prompt_id: DEFAULT_SYSTEM_PROMPT_ID,
       workspace_prompt: body.workspace_prompt ?? null,
+      token_limit_enabled: body.token_limit_enabled != null ? (body.token_limit_enabled === true) : null,
+      max_tokens_per_task: body.max_tokens_per_task != null ? Number(body.max_tokens_per_task) : null,
       memory_enabled: memoryEnabled,
     } as any);
     return this.withMemoryState(created);

@@ -56,7 +56,7 @@ export class GetWizardPresetsUseCase {
           responsibilities: [
             'Ejecutar extend prepare y provisión de assets temáticos locales',
             'Ejecutar síntesis y validación batch (extend synthesize --all-missing --resume)',
-            'Integrar bundles, pasar Suite 12/18 y levantar revisión STOP 2'
+            'Integrar bundles, pasar Suite 19/19 y levantar revisión STOP 2'
           ]
         },
         {
@@ -69,10 +69,11 @@ export class GetWizardPresetsUseCase {
           suggested_providers: ['anthropic', 'openai'],
           estimated_effort: 'medium',
           allowed_tools: ['bash', 'read', 'edit', 'write', 'delegate_task'],
-          system_prompt_snippet: 'Especialista en dirección de arte y UI/UX. Aplica la skill impeccable del host sobre plantillas y secciones extendidas (jerarquía, tipografía, contraste WCAG, DESIGN.md y responsive en extended.css). CIRCUIT BREAKER: máx. 2 intentos por ajuste; si hay bloqueo estructural o de tool, escala al Orquestador. ANTI-ECO: entrega únicamente deltas de estilo aplicados y resultado de auditoría.',
+          system_prompt_snippet: 'Especialista en dirección de arte y UI/UX. Aplica la skill impeccable del host sobre plantillas y secciones extendidas (jerarquía, tipografía, contraste WCAG, DESIGN.md y responsive en extended.css). REGLAS CRÍTICAS: (1) En STOP 2 el menú de navegación DEBE aplanarse/simplificarse limpiamente en horizontal sin heredar estilos decorativos, circulares o alturas desproporcionadas del template original. (2) Garantizar fidelidad estructural y de métricas (ProgressBars con porcentajes reales no colapsados a 0, footer no colapsado). CIRCUIT BREAKER: máx. 2 intentos por ajuste; si hay bloqueo estructural o de tool, escala al Orquestador. ANTI-ECO: entrega únicamente deltas de estilo aplicados y resultado de auditoría.',
           responsibilities: [
             'Ejecutar comandos y playbooks de la skill impeccable del host',
             'Auditar jerarquía visual, espaciado, contraste WCAG y responsive',
+            'Garantizar simplificación de navegación y fidelidad de widgets métricos',
             'Asegurar el cumplimiento del craft floor y especificaciones de diseño'
           ]
         },
@@ -121,11 +122,29 @@ export class GetWizardPresetsUseCase {
           suggested_providers: ['anthropic', 'openai', 'gemini-flash'],
           estimated_effort: 'medium',
           allowed_tools: ['bash', 'read', 'delegate_task'],
-          system_prompt_snippet: 'Responsable de Etapa 5 (playbook/06: ./bin/harness.mjs deliver --slug <slug> --version auto --stage-dir <dir>, MinIO, Core Import, Canvas Fidelity 7/7, Playwright E2E 12/12 y STOP 3). CIRCUIT BREAKER: si deliver/E2E falla 2 veces por el mismo motivo, detente y devuelve el fallo exacto al Orquestador (o delega ajuste visual a Especialista UX/UI & Craft). ANTI-ECO: devuelve solo evaluationUrl, veredicto 7/7 + 12/12 y defectos concretos.',
+          system_prompt_snippet: 'Responsable de Etapa 5 (playbook/06: ./bin/harness.mjs deliver --slug <slug> --version auto --stage-dir <dir>, MinIO, Core Import, Canvas Fidelity 10/10, Playwright E2E 20/20 y STOP 3). CIRCUIT BREAKER: si deliver/E2E falla 2 veces por el mismo motivo, detente y devuelve el fallo exacto al Orquestador (o delega ajuste visual a Especialista UX/UI & Craft). ANTI-ECO: devuelve solo evaluationUrl, veredicto 10/10 + 20/20 y defectos concretos.',
           responsibilities: [
             'Empaquetar versión SemVer y publicar assets a MinIO',
             'Ejecutar importación en Core y verificar evaluación en canvas real',
-            'Validar los 7 gates de fidelidad visual y 12 pruebas Playwright E2E para STOP 3'
+            'Validar los 10 gates de fidelidad visual y 20 pruebas Playwright E2E para STOP 3'
+          ]
+        },
+        {
+          id: 'human-review-surrogate',
+          name: 'Human Review Surrogate Agent',
+          role: 'WORKER',
+          nature: 'tool-and-vision',
+          coordination_profile: 'DOMAIN_SUPERVISOR',
+          tier_recommendation: 'fast-flash',
+          suggested_providers: ['gemini-flash', 'openai'],
+          estimated_effort: 'low',
+          allowed_tools: ['bash', 'read', 'delegate_task'],
+          system_prompt_snippet: 'Actúas como Auditor Suplente de Validación Humana ante el Orquestador en STOP 1, STOP 2 y STOP 3 para operación 100% desatendida en cualquier template. REGLA DE ORO (FAIL-CLOSED): nunca apruebes por exit code 0 ni por fe. Ejecuta SIEMPRE `node packages/pipeline/src/stage-4-gates/template-human-review-surrogate.mjs inspect --stop <1|2|3> --slug <slug> ...`, lee `surrogate-report-stop<N>.json` y verifica: (STOP 1) drawer móvil abre y diff < 1%; (STOP 2) menú de navegación aplanado y simplificado (sin botones circulares ni alturas excesivas), disyunción estricta ContactForm vs Footer terminal, tabs alternando, 0 overflow móvil y 0 selectores CSS por `#id` o `[id="..."]`; (STOP 3) presencia obligatoria de AgnosticNavigationBar en canvas, hojas `.namespaced-*.css`/`extended.css` con >0 reglas en canvas, 0 enlaces nav azul por defecto (`UNSTYLED_BROWSER_DEFAULT_NAV_LINKS`), métricas y porcentajes intactos (PROHIBIDO aprobar si ProgressBar colapsa a 0% o pierde datos), atmósfera/fondo con escala y anclaje fieles, footer no colapsado y paridad visual 10/10 + 20/20 E2E. Prohibido aprobar si se detecta WIDGET_METRIC_DATA_LOSS, PROGRESS_BAR_COLLAPSED_TO_ZERO, ATMOSPHERE_ANCHOR_DRIFT, ATMOSPHERE_BG_SIZE_MISMATCH, DESKTOP_NAV_NOT_SIMPLIFIED, MISSING_AGNOSTIC_NAVIGATION_BAR o WIDGET_COLLAPSED. Si hay cualquier fallo, RECHAZA con causa exacta; si todo pasa, responde `HUMAN_VISUAL_APPROVAL_GRANTED`.',
+          responsibilities: [
+            'Ejecutar template-human-review-surrogate.mjs en STOP 1, STOP 2 y STOP 3',
+            'Validar simplificación de menú, métricas reales en widgets, anclaje de atmósfera y no-colapso de footer',
+            'Emitir veredicto fail-closed (HUMAN_VISUAL_APPROVAL_GRANTED o RECHAZO con causa exacta)',
+            'Permitir operación 100% desatendida aplicable al 100% de templates sin acoplamiento'
           ]
         }
       ],
@@ -139,16 +158,16 @@ export class GetWizardPresetsUseCase {
         { fromAgentId: 'contract-migration-worker', toAgentId: 'gates-quality-auditor', channel: 'file-pointer', description: 'Entrega de widget-configs y theme.json para validación' },
         { fromAgentId: 'gates-quality-auditor', toAgentId: 'pipeline-orchestrator', channel: 'event', description: 'Reporte de veredicto de 43 gates en PostgreSQL' },
         { fromAgentId: 'pipeline-orchestrator', toAgentId: 'delivery-e2e-verifier', channel: 'delegation', description: 'Asignación de Etapa 5 (Publicación MinIO, Core Import y E2E)' },
-        { fromAgentId: 'delivery-e2e-verifier', toAgentId: 'pipeline-orchestrator', channel: 'review-feedback', description: 'Resultados de Canvas Fidelity 7/7 y Suite E2E 12/12 para STOP 3' }
+        { fromAgentId: 'delivery-e2e-verifier', toAgentId: 'pipeline-orchestrator', channel: 'review-feedback', description: 'Resultados de Canvas Fidelity 10/10 y Suite E2E 20/20 para STOP 3' }
       ],
       workflow_steps: [
         { step: 1, title: 'Etapa 0 — Intake & Discovery', description: 'Descarga del template HTML comercial, preflight de elegibilidad, catalogación y triage inicial.', responsible_agent_id: 'intake-curator' },
         { step: 2, title: 'Etapa 1 — Curación Canónica (STOP 1)', description: 'Namespacing de selectores t-<slug>--*, norma RECURE-001, capas decorativas y aprobación STOP 1 en PostgreSQL.', responsible_agent_id: 'intake-curator' },
-        { step: 3, title: 'Etapa 2 — Extensión y Variación (STOP 2)', description: 'Generación de secciones derivadas, provisión de imágenes temáticas locales y validación de Suite 18/18 para STOP 2.', responsible_agent_id: 'extension-curator' },
+        { step: 3, title: 'Etapa 2 — Extensión y Variación (STOP 2)', description: 'Generación de secciones derivadas, provisión de imágenes temáticas locales y validación de Suite 19/19 para STOP 2.', responsible_agent_id: 'extension-curator' },
         { step: 4, title: 'Auditoría Craft & UI (Impeccable)', description: 'Dirección de arte, accesibilidad WCAG, armonía y craft visual con la skill impeccable antes del cierre de código.', responsible_agent_id: 'ux-ui-craft-specialist' },
         { step: 5, title: 'Etapa 3 — Migración y Contratos Enyo', description: 'Transformación determinista de HTML a components de widgets Enyo bajo @tfg-edwin/template-contracts con soporte AgentInlineFallBack.', responsible_agent_id: 'contract-migration-worker' },
         { step: 6, title: 'Etapa 4 — 43 Gates Deterministas en PG', description: 'Verificación exhaustiva de higiene, pares, orden y variación, con persistencia inmutable en harness_flow.harness_gates.', responsible_agent_id: 'gates-quality-auditor' },
-        { step: 7, title: 'Etapa 5 — Delivery SemVer y E2E Canvas (STOP 3)', description: 'Publicación de assets en MinIO, Core Import, verificación de 7 gates de Canvas Fidelity y 12 tests Playwright E2E para STOP 3.', responsible_agent_id: 'delivery-e2e-verifier' }
+        { step: 7, title: 'Etapa 5 — Delivery SemVer y E2E Canvas (STOP 3)', description: 'Publicación de assets en MinIO, Core Import, verificación de 10 sub-gates de Canvas Fidelity y 20 tests Playwright E2E para STOP 3.', responsible_agent_id: 'delivery-e2e-verifier' }
       ]
     };
   }
