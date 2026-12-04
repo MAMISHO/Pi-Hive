@@ -15,6 +15,7 @@ import { IAgentMemoryRepository, IAgentMemoryRepositoryToken } from '../agent-me
 import { IWorkspaceRepository, IWorkspaceRepositoryToken } from '../workspace/domain/repositories/workspace-repository.interface.js';
 import { IdentityResolverService } from './identity-resolver.service.js';
 import { PromptBuilderService } from './prompt-builder.service.js';
+import { resolveEffectiveSessionPolicy } from './session-policy.js';
 import { PromptCatalogService } from '../../core/infra/prompts/prompt-catalog.service.js';
 import { RunTraceService } from './run-trace.service.js';
 import { DelegationPlannerService } from './delegation-planner.service.js';
@@ -967,7 +968,11 @@ export class AgentRunnerService implements OnModuleInit {
       const isDelegationResult = (task as any).task_flow === 'delegation_result' || (task as any).task_flow === 'delegation_failed';
       const isDelegationProgress = (task as any).task_flow === 'delegation_progress';
       const isDelegationCallback = isDelegationResult || isDelegationProgress;
-      const sessionPolicy = (agent as any).session_policy || 'reuse_in_chain';
+      const sessionPolicy = resolveEffectiveSessionPolicy(
+        (agent as any).session_policy,
+        (agent as any)?.task_state?.model || (agent as any).model || (workspace as any)?.default_model || '',
+        Boolean(agent.is_ephemeral),
+      );
       let isResumed = false;
       let sessionManager: any;
 
