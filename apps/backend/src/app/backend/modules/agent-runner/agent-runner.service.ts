@@ -16,6 +16,8 @@ import { IWorkspaceRepository, IWorkspaceRepositoryToken } from '../workspace/do
 import { IdentityResolverService } from './identity-resolver.service.js';
 import { PromptBuilderService } from './prompt-builder.service.js';
 import { resolveEffectiveSessionPolicy } from './session-policy.js';
+import { ToolBudgetGuard } from './tool-budget-guard.js';
+import { accumulateRunUsage, createEmptyRunUsageTotals } from './usage-aggregation.js';
 import { PromptCatalogService } from '../../core/infra/prompts/prompt-catalog.service.js';
 import { RunTraceService } from './run-trace.service.js';
 import { DelegationPlannerService } from './delegation-planner.service.js';
@@ -1180,23 +1182,62 @@ export class AgentRunnerService implements OnModuleInit {
       }
       if (systemChanged) this.systemPromptHashByAgent.set(agent.id, systemPromptHash);
       this.trace.systemPromptApplied(runId, agent.id, workspaceId, task.id, isResumed).catch(() => {});
+      const maxToolCallsPerTurn = Number(
+        process.env.PI_HIVE_MAX_TOOL_CALLS_PER_TURN ||
+        ((agent.coordination_profile === 'CHIEF' || agent.coordination_profile === 'ORCHESTRATOR')
+          ? 20
+          : agent.is_ephemeral
+            ? 25
+            : 35),
+      );
+      const toolBudgetGuard = new ToolBudgetGuard({
+        maxToolCalls: maxToolCallsPerTurn > 0 ? maxToolCallsPerTurn : 25,
+      });
+      const toolBudgetExtension = (pi: any) => {
+        if (typeof pi?.on !== 'function') return;
+        pi.on('tool_call', async (event: any) => {
+          const name = String(event?.toolName || event?.tool_name || event?.name || '');
+          if (!name) return undefined;
+          const input = event?.input ?? event?.args ?? {};
+          const check = toolBudgetGuard.beforeCall(name, input);
+          if (!check.allow) {
+            return { block: true as const, reason: check.cachedMessage };
+          }
+          return undefined;
+        });
+      };
       let resourceLoader: any = undefined;
       let agentDir = '';
       try { agentDir = await this.appSettings.resolvePiAgentDir(); } catch { agentDir = path.join(process.cwd(), 'data', 'pi-agent'); }
       try {
         // Pi owns MCP configuration; only include the optional memory server when this
         // agent is effectively enabled. Other Pi MCP servers keep their configured behavior.
-        const memoryMcpOptions = this.memoryService
+        const memoryMcpOptions: any = this.memoryService
           ? await this.memoryService.resourceLoaderOptions(memoryEffective && !terminalWorkerResult)
           : {};
-        resourceLoader = new (DefaultResourceLoader as any)({ cwd, agentDir, systemPrompt, ...memoryMcpOptions });
+        const existingFactories = Array.isArray(memoryMcpOptions?.extensionFactories)
+          ? memoryMcpOptions.extensionFactories
+          : [];
+        resourceLoader = new (DefaultResourceLoader as any)({
+          cwd,
+          agentDir,
+          systemPrompt,
+          ...memoryMcpOptions,
+          extensionFactories: [...existingFactories, toolBudgetExtension],
+        });
         // createAgentSession does not reload a caller-supplied ResourceLoader. Load extensions
         // here so Pi's MCP extension can read Pi's mcp.json and register its session tools.
         await resourceLoader.reload();
       } catch (e) {
         console.warn('[AgentRunner] Pi MCP resource loader failed; disabling MCP for this session to preserve memory preferences.', e);
         try {
-          resourceLoader = new (DefaultResourceLoader as any)({ cwd, agentDir, systemPrompt, disabledBuiltinExtensions: ['mcp'] });
+          resourceLoader = new (DefaultResourceLoader as any)({
+            cwd,
+            agentDir,
+            systemPrompt,
+            disabledBuiltinExtensions: ['mcp'],
+            extensionFactories: [toolBudgetExtension],
+          });
           await resourceLoader.reload();
         } catch (fallbackError) {
           console.warn('[AgentRunner] DefaultResourceLoader unavailable; using prompt injection', fallbackError);
@@ -1333,23 +1374,12 @@ export class AgentRunnerService implements OnModuleInit {
       let abortResolve!: (reason: string) => void;
       const abortPromise = new Promise<string>((resolve) => { abortResolve = resolve; });
       this.runAborters.set(agent.id, { promise: abortPromise, resolve: abortResolve });
-      const runUsageTotals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, costFromProvider: false };
+      const runUsageTotals = createEmptyRunUsageTotals();
       let usageTurns = 0;
       const accumulateUsage = (u: any) => {
         if (!u) return;
         usageTurns += 1;
-        runUsageTotals.input += Number(u.input || 0);
-        runUsageTotals.output += Number(u.output || 0);
-        runUsageTotals.cacheRead += Number(u.cacheRead || 0);
-        runUsageTotals.cacheWrite += Number(u.cacheWrite || 0);
-        runUsageTotals.totalTokens += Number(u.totalTokens || 0);
-        const c = u.cost || {};
-        runUsageTotals.cost.input += Number(c.input || 0);
-        runUsageTotals.cost.output += Number(c.output || 0);
-        runUsageTotals.cost.cacheRead += Number(c.cacheRead || 0);
-        runUsageTotals.cost.cacheWrite += Number(c.cacheWrite || 0);
-        runUsageTotals.cost.total += Number(c.total || 0);
-        if (c.totalFromProvider) runUsageTotals.costFromProvider = true;
+        accumulateRunUsage(runUsageTotals, u);
         agentEventEmitter.emit('agent:run:usage', {
           agentId: agent.id, workspaceId, taskId: task.id, runId,
           provider: resolved.provider, modelId: resolved.modelId, model: resolved.raw,
@@ -1443,20 +1473,26 @@ export class AgentRunnerService implements OnModuleInit {
         }
         // Check repeated identical tool calls (same tool + same normalized args) and max tool budget per turn
         if (toolName && source === 'tool_execution_start') {
-          const maxToolCallsPerTurn = Number(
-            process.env.PI_HIVE_MAX_TOOL_CALLS_PER_TURN ||
-            ((agent.coordination_profile === 'CHIEF' || agent.coordination_profile === 'ORCHESTRATOR')
-              ? 20
-              : agent.is_ephemeral
-                ? 25
-                : 35),
-          );
-          if (maxToolCallsPerTurn > 0 && toolCallsUnique >= maxToolCallsPerTurn) {
+          const budgetStatus = toolBudgetGuard.recordCall(toolName);
+          if (maxToolCallsPerTurn > 0 && (budgetStatus.isExhausted || toolCallsUnique >= maxToolCallsPerTurn)) {
             if (!agent.is_ephemeral && !toolBudgetExhaustedRecovered) {
               toolBudgetExhaustedTripped = true;
             }
             triggerDoomLoop(`Presupuesto de herramientas agotado (${toolCallsUnique}/${maxToolCallsPerTurn} llamadas en un solo turno sin cerrar la tarea). Escala al orquestador para evitar desvío o consumo excesivo de tokens.`);
             return;
+          }
+          if (maxToolCallsPerTurn > 0 && budgetStatus.warningBanner) {
+            this.trace.record({
+              runId,
+              agentId: agent.id,
+              eventType: budgetStatus.isCheckpointTurn ? 'tool_budget_checkpoint' : 'tool_budget_warning',
+              taskId: task.id,
+              workspaceId,
+              eventData: { callsUsed: budgetStatus.callsUsed, maxToolCalls: budgetStatus.maxToolCalls, toolName },
+            }).catch(() => {});
+            if (typeof (session as any)?.steer === 'function') {
+              Promise.resolve((session as any).steer(budgetStatus.warningBanner)).catch(() => {});
+            }
           }
           // Reset passive-shell & readonly-inspection counters whenever the agent makes real progress
           if (

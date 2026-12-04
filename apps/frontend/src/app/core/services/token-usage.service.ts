@@ -33,9 +33,18 @@ export function emptyTotals(): UsageTotals {
 
 function cloneTotals(t?: Partial<UsageTotals> | null): UsageTotals {
   const c: any = (t as any)?.cost || {};
+  const input = Number(t?.input || 0);
+  const output = Number(t?.output || 0);
+  const cacheWrite = Number(t?.cacheWrite || 0);
+  const totalTokens = Number(t?.totalTokens || 0);
+  const costCacheRead = Number(c.cacheRead || 0);
+  let cacheRead = Number(t?.cacheRead || 0);
+  if (cacheRead === 0 && costCacheRead > 0 && totalTokens > input + output + cacheWrite) {
+    cacheRead = totalTokens - input - output - cacheWrite;
+  }
   return {
-    input: Number(t?.input || 0), output: Number(t?.output || 0), cacheRead: Number(t?.cacheRead || 0), cacheWrite: Number(t?.cacheWrite || 0), totalTokens: Number(t?.totalTokens || 0),
-    cost: { input: Number(c.input || 0), output: Number(c.output || 0), cacheRead: Number(c.cacheRead || 0), cacheWrite: Number(c.cacheWrite || 0), total: Number(c.total || 0) },
+    input, output, cacheRead, cacheWrite, totalTokens,
+    cost: { input: Number(c.input || 0), output: Number(c.output || 0), cacheRead: costCacheRead, cacheWrite: Number(c.cacheWrite || 0), total: Number(c.total || 0) },
     costFromProvider: !!(t as any)?.costFromProvider,
   };
 }
