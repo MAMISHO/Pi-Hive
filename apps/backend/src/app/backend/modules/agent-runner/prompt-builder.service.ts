@@ -51,12 +51,26 @@ export class PromptBuilderService {
     return `[SYSTEM NUDGE · reintento automático]\nTu turno anterior se cortó por límite de longitud SIN completar ninguna acción ni respuesta. Responde AHORA de forma concisa y directa, en 1-2 líneas: ejecuta tu primer acto (plan_delegation si la tarea requiere cadena, o delegate_task al responsable directo, o entrega el resultado solicitado). NO repitas razonamiento ni expliques lo que vas a hacer, actúa.`;
   }
 
-  async buildSystem(params: { agent: IAgent; team: IAgent[]; memoryEffective?: boolean; memoryToolNames?: string[] }): Promise<string> {
+  renderTemplateVars(text: string, vars: Record<string, string>): string {
+    if (!text) return text;
+    return text.replace(/\{\{\s*(STAGE_DIR|SANDBOX_DIR|WORKSPACE_PATH)\s*\}\}/g, (match, key: string) => {
+      const value = vars[key];
+      return value !== undefined && value !== '' ? value : match;
+    });
+  }
+
+  async buildSystem(params: { agent: IAgent; team: IAgent[]; memoryEffective?: boolean; memoryToolNames?: string[]; stageDir?: string | null }): Promise<string> {
     const { agent, team } = params;
     const contextMode = (agent as any).context_mode || ((agent as any).inject_context === false ? 'isolated' : 'full');
     const profile = (agent as any).coordination_profile || agent.role || 'STANDARD';
     const workspace = agent.workspace_id ? await this.workspaceRepo.get(agent.workspace_id) : null;
     const wsPath = (workspace as any)?.path ? String((workspace as any).path) : '';
+    const stageDir = String(params.stageDir || (workspace as any)?.stage_dir || process.env.PI_HIVE_STAGE_DIR || wsPath || '').trim();
+    const templateVars: Record<string, string> = {
+      WORKSPACE_PATH: wsPath,
+      STAGE_DIR: stageDir,
+      SANDBOX_DIR: stageDir,
+    };
 
     const additional = agent.additional_instruction?.trim()
       ? `\n[INSTRUCCIÓN DEL AGENTE]\n${agent.additional_instruction.trim()}`
@@ -67,16 +81,20 @@ export class PromptBuilderService {
         `[PI-HIVE SYSTEM · agente independiente]`,
         `- Eres: ${agent.nickname} (id=${agent.id}).`,
         wsPath ? `- Directorio de trabajo (cwd): ${wsPath}. Opera dentro de este path.` : '',
+        stageDir && stageDir !== wsPath ? `- Directorio sandbox compartido (STAGE_DIR): ${stageDir}.` : '',
       ].filter(Boolean).join('\n');
-      return [miniIdentity, additional].filter(Boolean).join('\n\n').trim();
+      return this.renderTemplateVars([miniIdentity, additional].filter(Boolean).join('\n\n').trim(), templateVars);
     }
 
     const systemPrompt = (await this.resolveSystemPrompt(workspace)) || '';
+    // Cache-stable roster: same text for every agent of the workspace (self included, sorted by id),
+    // so the shared prompt prefix is byte-identical across agents and turns (provider prefix caching).
     const teamRoster = (team || [])
-      .filter((a: any) => a && a.id && a.id !== agent.id)
+      .filter((a: any) => a && a.id)
       .filter((a: any) => a.archived_at == null && !a.is_ephemeral)
       .filter((a: any) => !!agent.workspace_id && a.workspace_id === agent.workspace_id)
       .filter((a: any, i: number, arr: any[]) => arr.findIndex((x: any) => x.id === a.id) === i)
+      .sort((a: any, b: any) => String(a.id).localeCompare(String(b.id)))
       .map((a: any) => `- alias/nickname: ${a.nickname} | rol: ${a.role}${a.coordination_profile ? ` (${a.coordination_profile})` : ''} | id: ${a.id}`)
       .join('\n') || '- (sin otros agentes activos en este workspace)';
     const bindings = this.resolveRoleBindings(workspace, team, agent.workspace_id);
@@ -84,9 +102,10 @@ export class PromptBuilderService {
       `[PI-HIVE SYSTEM · identidad inmutable]`,
       `- Eres: ${agent.nickname} (id=${agent.id}, rol=${agent.role}, perfil=${profile}, workspace=${agent.workspace_id ?? 'none'}).`,
       wsPath ? `- Directorio de trabajo del workspace (cwd): ${wsPath}. Opera SIEMPRE dentro de este path; no busques en rutas ajenas.` : `- Directorio de trabajo del workspace: (no definido).`,
+      stageDir && stageDir !== wsPath ? `- Directorio sandbox compartido (STAGE_DIR): ${stageDir}. Todas las etapas y agentes operan en este mismo directorio canónico.` : '',
       `- Actúa siempre como "${agent.nickname}" con concisión máxima y deltas de evidencia.`,
       contextMode !== 'minimal' ? `- Coordina vía \`delegate_task\` usando nickname EXACTO de [EQUIPO].` : `- Ejecuta tu encargo con auto-validación y entrega tu resultado/bloqueo al remitente.`,
-    ].join('\n');
+    ].filter(Boolean).join('\n');
 
     let roleBlock = '';
     if (agent.role === 'CHIEF' || profile === 'CHIEF') {
@@ -131,10 +150,10 @@ export class PromptBuilderService {
 
     // Single canonical team section (avoid duplicating roster inside role templates/custom prompts)
     const equipoBlock = contextMode !== 'minimal'
-      ? `[EQUIPO · otros agentes activos del workspace; nicknames exactos para delegar; tú eres "${agent.nickname}"]\n${teamRoster}`
+      ? `[EQUIPO · agentes activos del workspace; nicknames exactos para delegar; no te delegues a ti mismo]\n${teamRoster}`
       : '';
     const memoryToolNames: string[] = Array.isArray((params as any).memoryToolNames)
-      ? Array.from(new Set((params as any).memoryToolNames.map((name: any) => String(name || '').trim()).filter(Boolean)))
+      ? (Array.from(new Set((params as any).memoryToolNames.map((name: any) => String(name || '').trim()).filter(Boolean))) as string[]).sort()
       : [];
     const pickTool = (...patterns: RegExp[]): string => {
       for (const re of patterns) {
@@ -206,21 +225,24 @@ export class PromptBuilderService {
       }
     }
 
-    return [
-      identity,
+    // PREFIX-CACHE ORDER (DeepSeek/OpenAI/Anthropic-style prefix caching):
+    // blocks shared by the most agents go first and must stay byte-identical;
+    // agent-specific content (identity, additional instruction) goes LAST.
+    return this.renderTemplateVars([
+      systemPrompt.trim(),                                   // all agents
+      wsPrompt,                                              // all agents of the workspace
+      `\n[RESPONSABILIDADES DEL WORKSPACE]\n${bindings}`,    // all agents of the workspace
       '',
-      systemPrompt.trim(),
-      wsPrompt,
-      '',
-      roleBlock.trim(),
-      ephemeralPolicyBlock,
+      equipoBlock,                                           // all agents (stable roster)
+      memoryBlock,                                           // all memory-enabled persistent agents
       memoryBackedDelegationBlock,
-      additional,
-      memoryBlock,
-      `\n[RESPONSABILIDADES DEL WORKSPACE]\n${bindings}`,
+      ephemeralPolicyBlock,                                  // workers vs ephemerals
       '',
-      equipoBlock,
-    ].filter((v, i, arr) => !(v === '' && arr[i - 1] === '')).join('\n');
+      roleBlock.trim(),                                      // per coordination profile
+      '',
+      identity,                                              // per agent
+      additional,                                            // per agent
+    ].filter((v, i, arr) => !(v === '' && arr[i - 1] === '')).join('\n'), templateVars);
   }
 
   // User "continue/resume" after an abrupt stop: payload is a short continuation nudge, session already has context.

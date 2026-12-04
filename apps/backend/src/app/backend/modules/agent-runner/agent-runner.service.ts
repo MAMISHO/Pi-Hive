@@ -736,6 +736,32 @@ export class AgentRunnerService implements OnModuleInit {
                 details: { taskId: 0, blocked: true, reason: loopGuard.reason, ...loopGuard.metrics },
               } as any;
             }
+            const maxConsecutiveEphemerals = Math.max(1, Number(process.env.PI_HIVE_MAX_CONSECUTIVE_EPHEMERALS || 3));
+            const senderChainTasks = allRootTasks
+              .filter((t: any) => Number(t.root_task_id || t.id) === rootTaskIdVal && String(t.sender_agent_id) === String(agent.id))
+              .sort((a: any, b: any) => Number(b.id) - Number(a.id));
+            let consecutiveEphemerals = 0;
+            for (const ct of senderChainTasks) {
+              if (String((ct as any).receiver_agent_id || '').startsWith('ephemeral-')) {
+                consecutiveEphemerals++;
+              } else {
+                break;
+              }
+            }
+            if (consecutiveEphemerals >= maxConsecutiveEphemerals) {
+              traceService.record({
+                ...runCtx,
+                eventType: 'ephemeral_circuit_breaker_blocked',
+                eventData: { target: params.name, reason: 'DIAGNOSTIC_BUDGET_EXCEEDED', consecutiveEphemerals, limit: maxConsecutiveEphemerals },
+              }).catch(() => {});
+              return {
+                content: [{
+                  type: 'text' as const,
+                  text: `DIAGNOSTIC_BUDGET_EXCEEDED: Has alcanzado el límite de ${maxConsecutiveEphemerals} workers efímeros consecutivos en esta cadena sin delegar a un especialista. Consolida los hallazgos ya obtenidos y escala BLOCKED al usuario o delega la acción al especialista correspondiente.`,
+                }],
+                details: { taskId: 0, blocked: true, reason: 'DIAGNOSTIC_BUDGET_EXCEEDED', consecutiveEphemerals, limit: maxConsecutiveEphemerals },
+              } as any;
+            }
             const originForHeader = originCtx?.origin;
             const originTag = originForHeader ? `${originForHeader.nickname}${originForHeader.role ? `(${originForHeader.role})` : ''}` : undefined;
             const rootTag = originCtx?.rootTaskId ? `origin=#${originCtx.rootTaskId}` : `origin=#${task.id}`;
@@ -1209,9 +1235,9 @@ export class AgentRunnerService implements OnModuleInit {
             // the agent's explicit allowed_tools restrictions (e.g. Chief restricted to delegation tools)
             // while allowing all configured MCP/memory tools (mcp__*, memory_*).
             const allowedExplicit = Array.isArray(sessionTools) ? new Set(sessionTools) : null;
-            const targetTools = allowedExplicit
+            const targetTools = (allowedExplicit
               ? allNames.filter((name) => allowedExplicit.has(name) || /^mcp__/i.test(name) || /^memory_/i.test(name))
-              : allNames;
+              : [...allNames]).sort(); // deterministic tool order keeps the provider prompt prefix cacheable
             try { if ('_allowedTools' in session) (session as any)._allowedTools = undefined; } catch {}
             if (typeof (session as any)._setActiveTools === 'function') (session as any)._setActiveTools(targetTools);
             else if (typeof (session as any).setActiveToolsByName === 'function') (session as any).setActiveToolsByName(targetTools);
@@ -1814,6 +1840,27 @@ export class AgentRunnerService implements OnModuleInit {
 
       // Observabilidad: persist per-run usage/totals for token audits (provider metrics may be partial per turn).
       const recordRunUsage = (outcome: string) => {
+        if ((agent as any).session_policy === 'reuse_in_chain' && runUsageTotals.input > 20000) {
+          const cacheMap: Map<string, number> = ((this as any)._consecutiveZeroCacheTurns ??= new Map<string, number>());
+          if (runUsageTotals.cacheRead === 0) {
+            const streak = (cacheMap.get(agent.id) || 0) + 1;
+            cacheMap.set(agent.id, streak);
+            if (streak >= 3) {
+              console.warn(`[AgentRunner] CACHE_HIT_DROP_ALERT agent=${agent.nickname} task=${task.id} streak=${streak} input=${runUsageTotals.input} cacheRead=0`);
+              agentEventEmitter.emit('agent:run:warning', {
+                agentId: agent.id,
+                workspaceId,
+                taskId: task.id,
+                runId,
+                code: 'cache_hit_drop_alert',
+                message: `CACHE_HIT_DROP_ALERT: ${streak} turnos consecutivos en sesión reuse_in_chain con input=${runUsageTotals.input} y cacheRead=0`,
+                emittedAt: Date.now(),
+              });
+            }
+          } else {
+            cacheMap.set(agent.id, 0);
+          }
+        }
         const uniqueCount = toolCallsUnique;
         this.trace.record({
           runId, agentId: agent.id, eventType: 'run_usage', taskId: task.id, workspaceId,
@@ -1918,10 +1965,18 @@ export class AgentRunnerService implements OnModuleInit {
             console.error(`[AgentRunner] failed to notify delegator=${delegatorId} for task=${task.id}:`, cbErr);
           }
         };
+        const buildUsageJson = (usageOutcome: string) => JSON.stringify({
+          outcome: usageOutcome,
+          provider: resolved.provider,
+          modelId: resolved.modelId,
+          tokens: runUsageTotals,
+          durationMs,
+        });
         if (forcedToolLoopStop) {
           const message = `⚠️ ${forcedToolLoopStop}`;
           task.status = 'HOLD' as any;
           (task as any).response = message;
+          (task as any).usage_json = buildUsageJson('delegation_tool_loop_stopped');
           await this.taskQueueRepository.update(task);
           await this.saveChatEvent(workspaceId, agent.id, task, 'OUTBOUND', 'response', message, groupId, { currentRequestEventId }).catch(() => {});
           await notifyDelegatorOnFailure('delegation_tool_loop_stopped', message);
@@ -1932,12 +1987,18 @@ export class AgentRunnerService implements OnModuleInit {
         if (stopped) {
           // stopAgent may have already finalized the task; do not create a new PENDING wake-up.
           const freshStop = await this.taskQueueRepository.get(task.id).catch(() => null);
-          if (freshStop && freshStop.status !== 'STOPPED') {
+          if (freshStop) {
+            const wasAlreadyStopped = freshStop.status === 'STOPPED';
             const stopMsg = '⏹️ Solicitud detenida por intervención del usuario (stop).';
-            freshStop.status = 'STOPPED' as any;
-            (freshStop as any).response = stopMsg;
+            if (!wasAlreadyStopped) {
+              freshStop.status = 'STOPPED' as any;
+              (freshStop as any).response = stopMsg;
+            }
+            (freshStop as any).usage_json = buildUsageJson('stopped');
             await this.taskQueueRepository.update(freshStop);
-            try { await this.saveChatEvent(workspaceId, agent.id, freshStop, 'OUTBOUND', 'response', stopMsg, groupId, { currentRequestEventId }); } catch {}
+            if (!wasAlreadyStopped) {
+              try { await this.saveChatEvent(workspaceId, agent.id, freshStop, 'OUTBOUND', 'response', stopMsg, groupId, { currentRequestEventId }); } catch {}
+            }
           }
           recordRunUsage('stopped');
           this.trace.close(runId, agent.id, workspaceId, task.id, 'stopped', lastStopReason || 'user_stop', durationMs, false).catch(() => {});
@@ -1954,6 +2015,7 @@ export class AgentRunnerService implements OnModuleInit {
           }
           task.status = 'HOLD' as any;
           (task as any).response = `⚠️ Error de ejecución: ${String(finalErr).slice(0, 600)}`;
+          (task as any).usage_json = buildUsageJson(lastStopReason || 'error');
           await this.taskQueueRepository.update(task);
           await this.saveChatEvent(workspaceId, agent.id, task, 'OUTBOUND', 'response', (task as any).response, groupId, { currentRequestEventId }).catch(() => {});
           await notifyDelegatorOnFailure(lastStopReason || 'prompt_failed', (task as any).response);
@@ -1972,6 +2034,7 @@ export class AgentRunnerService implements OnModuleInit {
           const msg = '⚠️ El turno se cortó por límite de longitud sin completar acción ni respuesta (posible bucle de razonamiento). Tarea en espera para reintento; considera limpiar/reiniciar la sesión del agente si persiste.';
           task.status = 'HOLD' as any;
           (task as any).response = msg;
+          (task as any).usage_json = buildUsageJson('output_length_no_action');
           await this.taskQueueRepository.update(task);
           await this.saveChatEvent(workspaceId, agent.id, task, 'OUTBOUND', 'response', msg, groupId, { currentRequestEventId }).catch(() => {});
           await notifyDelegatorOnFailure('output_length_no_action', msg);

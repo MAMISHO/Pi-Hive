@@ -260,6 +260,19 @@ describe('PromptBuilderService migration prompt layers', () => {
     expect(branch.result_ref).toBe(42);
     expect(branch.children?.map(n => n.status)).toEqual(['DONE', 'FAILED']);
   });
+
+  it('interpolates {{STAGE_DIR}}, {{SANDBOX_DIR}} and {{WORKSPACE_PATH}} consistently across prompts', async () => {
+    const customWorker = {
+      ...worker,
+      additional_instruction: 'Opera en {{STAGE_DIR}}, sandbox={{SANDBOX_DIR}}, repo={{WORKSPACE_PATH}}.',
+    };
+    const prompt = await builder.buildSystem({ agent: customWorker, team: [agent, customWorker], stageDir: '/tmp/shared-sandbox/slug' });
+    expect(prompt).toContain('Directorio sandbox compartido (STAGE_DIR): /tmp/shared-sandbox/slug.');
+    expect(prompt).toContain('Opera en /tmp/shared-sandbox/slug, sandbox=/tmp/shared-sandbox/slug, repo=/tmp/landing-template-harness.');
+    expect(prompt).not.toContain('{{STAGE_DIR}}');
+    expect(prompt).not.toContain('{{SANDBOX_DIR}}');
+    expect(prompt).not.toContain('{{WORKSPACE_PATH}}');
+  });
 });
 
 describe('delegation progress summary', () => {
