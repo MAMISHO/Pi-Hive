@@ -40,6 +40,18 @@ export class WorkspaceEntity extends Model<IWorkspace> {
   @Column({ type: DataType.INTEGER, allowNull: true, defaultValue: null })
   declare max_tokens_per_task: number | null;
 
+  @Column({ type: DataType.INTEGER, allowNull: true, defaultValue: 120 })
+  declare turn_idle_seconds: number | null;
+
+  @Column({ type: DataType.INTEGER, allowNull: true, defaultValue: 600 })
+  declare turn_max_seconds: number | null;
+
+  @Column({ type: DataType.STRING, allowNull: true, defaultValue: 'off' })
+  declare sandbox_mode: string | null;
+
+  @Column({ type: DataType.TEXT, allowNull: true })
+  declare allowed_paths: string | null;
+
   @Column({ type: DataType.BOOLEAN, allowNull: true, defaultValue: null })
   declare memory_enabled: boolean | null;
 

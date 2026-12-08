@@ -24,6 +24,7 @@ export interface ITaskQueue {
   evidence_json?: string | null;
   output_gate_json?: string | null;
   usage_json?: string | null;
+  last_activity_at?: string | null;
   // tracing: id (agent_chat_events.id) of the request event that originated this task (for delegation/self-ref)
   origin_request_event_id?: number | null;
 }

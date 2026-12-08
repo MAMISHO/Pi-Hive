@@ -7,7 +7,7 @@ import { ITaskQueueRepository, ITaskQueueRepositoryToken } from '../../../domain
 import { taskEventEmitter } from '../../persistence/sequalize/entities/task-queue.schema.js';
 import { TaskQueueEntity } from '../../persistence/sequalize/entities/task-queue.schema.js';
 import { AgentEntity } from '../../../../agent/infra/persistence/sequalize/entities/agent.schema.js';
-import { AgentRunnerService } from '../../../../agent-runner/agent-runner.service.js';
+import { AgentRunnerService, getTaskLastActivity } from '../../../../agent-runner/agent-runner.service.js';
 
 @Controller('tasks')
 export class TaskQueueController {
@@ -15,6 +15,13 @@ export class TaskQueueController {
     @Inject(ITaskQueueRepositoryToken) private taskQueueRepository: ITaskQueueRepository,
     @Optional() @Inject(AgentRunnerService) private readonly agentRunner?: AgentRunnerService,
   ) {}
+
+  private withRuntimeActivity(tasks: ITaskQueue[]): ITaskQueue[] {
+    return (tasks || []).map((t: any) => ({
+      ...t,
+      last_activity_at: t?.status === 'PROCESSING' ? getTaskLastActivity(t.id) : null,
+    }));
+  }
 
   @Get()
   async getAll(@Query('workspaceId') workspaceId?: string): Promise<ITaskQueue[]> {
@@ -26,9 +33,10 @@ export class TaskQueueController {
         orClauses.push({ workspace_id: null, sender_agent_id: { [Op.in]: agentIds } });
         orClauses.push({ workspace_id: null, receiver_agent_id: { [Op.in]: agentIds } });
       }
-      return TaskQueueEntity.findAll({ where: { [Op.or]: orClauses } as any, order: [['id', 'ASC']] }).then(r => r.map(x => x.toJSON() as any));
+      const rows = await TaskQueueEntity.findAll({ where: { [Op.or]: orClauses } as any, order: [['id', 'ASC']] }).then(r => r.map(x => x.toJSON() as any));
+      return this.withRuntimeActivity(rows);
     }
-    return this.taskQueueRepository.getAll();
+    return this.withRuntimeActivity(await this.taskQueueRepository.getAll());
   }
 
   @Get('receiver/:agentId')

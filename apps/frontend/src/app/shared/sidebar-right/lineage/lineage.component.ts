@@ -1,9 +1,10 @@
-import { AfterViewInit, ChangeDetectorRef, Component, ElementRef, EventEmitter, Input, OnChanges, OnDestroy, Output, QueryList, ViewChildren } from '@angular/core';
+import { Component, AfterViewInit, ChangeDetectorRef, ElementRef, EventEmitter, Input, OnChanges, OnDestroy, Output, QueryList, ViewChildren } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { TagModule } from 'primeng/tag';
 import { ButtonModule } from 'primeng/button';
 import { ITaskQueue } from '../../../core/models/task.model';
 import { IAgent } from '../../../core/models/agent.model';
+import { AgentSelectionService } from '../../../core/services/agent-selection.service';
 
 interface GraphNode extends ITaskQueue {
   depth: number;
@@ -14,11 +15,15 @@ interface GraphNode extends ITaskQueue {
   flow: 'in' | 'out';
   color: string;
   agentLabel: string;
+  isEphemeralBatch?: boolean;
+  batchChildren?: ITaskQueue[];
+  batchPassCount?: number;
+  batchModelsSummary?: string;
 }
 
 interface Edge { x1: number; y1: number; x2: number; y2: number; color: string; kind: 'down' | 'return-progress' | 'return-resolved-progress' | 'return-final' | 'spine'; d: string; dashed: boolean; key: string; }
 interface LifelineSegment { y1: number; y2: number; waiting: boolean; key: string; }
-interface Lifeline { id: string; lane: number; x: number; color: string; label: string; segments: LifelineSegment[]; }
+interface Lifeline { id: string; lane: number; x: number; color: string; label: string; isEphemeral?: boolean; segments: LifelineSegment[]; }
 
 @Component({
   selector: 'app-lineage',
@@ -42,9 +47,10 @@ export class LineageComponent implements OnChanges, AfterViewInit, OnDestroy {
   private laneW = 20;
   private agentMap = new Map<string, IAgent>();
   private agentLane = new Map<string, number>(); // agent lanes only (user excluded), left-to-right by delegation/appearance
+  private expandedBatches = new Set<string>();
   private sub: any;
 
-  constructor(private cdr: ChangeDetectorRef) {}
+  constructor(private cdr: ChangeDetectorRef, private selection: AgentSelectionService) {}
 
   ngOnChanges(changes: any): void {
     if (changes['agents']) {
@@ -66,16 +72,21 @@ export class LineageComponent implements OnChanges, AfterViewInit, OnDestroy {
     const byId = new Map(list.map(t => [t.id!, t]));
     const chrono = [...list].sort((a, b) => new Date(a.created_at as any).getTime() - new Date(b.created_at as any).getTime() || (a.id ?? 0) - (b.id ?? 0));
 
-    // Independent lane per agent (excluding user), left-to-right by delegation/appearance.
-    // e.g. Chief-ugy -> x=10, Bob -> x=30, Pam -> x=50
+    // Independent lane per permanent agent (excluding user), plus ONE shared ephemeral lane on the right.
     this.agentLane = new Map<string, number>();
+    let hasEphemeral = false;
+    const isEphAgent = (id: string | undefined | null) => !!(id && this.agentMap.get(id)?.is_ephemeral);
     const ensureLane = (id: string | undefined | null) => {
-      if (!id || id === 'user' || this.agentLane.has(id)) return;
-      this.agentLane.set(id, this.agentLane.size);
+      if (!id || id === 'user') return;
+      if (isEphAgent(id)) { hasEphemeral = true; return; }
+      if (!this.agentLane.has(id)) this.agentLane.set(id, this.agentLane.size);
     };
     for (const t of chrono) {
       ensureLane(t.sender_agent_id);
       ensureLane(t.receiver_agent_id);
+    }
+    if (hasEphemeral) {
+      this.agentLane.set('__ephemeral__', this.agentLane.size);
     }
 
     const isProgressTask = (t: ITaskQueue): boolean => {
@@ -104,7 +115,7 @@ export class LineageComponent implements OnChanges, AfterViewInit, OnDestroy {
       const p = byId.get(t.parent_task_id); return p ? 1 + depthOf(p, seen) : 0;
     };
 
-    return chrono.map(t => {
+    const mapped = chrono.map(t => {
       const depth = depthOf(t);
       const isProgress = isProgressTask(t);
       const isResult = isResultTask(t);
@@ -112,12 +123,48 @@ export class LineageComponent implements OnChanges, AfterViewInit, OnDestroy {
       // Response edge only when this event fulfills a prior request (inverse requester/executor pair).
       const isResponseEdge = !!fulfilled;
       const isFinal = isResponseEdge && isResult && (t.callback_final !== false);
-      // Vertex sits on the receiver's agent lane (executor for requests, requester for responses).
-      const lane = this.agentLane.get(t.receiver_agent_id || 'user') ?? 0;
-      // Lane/node color follows the receiver's lane; edge color follows the sender.
-      const color = this.agentColor(t.receiver_agent_id || 'user');
+      const recId = t.receiver_agent_id || 'user';
+      const laneKey = isEphAgent(recId) ? '__ephemeral__' : recId;
+      const lane = this.agentLane.get(laneKey) ?? 0;
+      const color = this.agentColor(recId);
       return { ...t, depth, lane, isReturn: isResponseEdge, isProgress: isResponseEdge && isProgress, isFinal, flow: isResponseEdge ? 'out' : 'in', color, agentLabel: this.label(t.receiver_agent_id) } as GraphNode;
     });
+
+    // Group sibling ephemeral tasks (same parent_task_id, not return) into a collapsible batch node
+    const batchGroups = new Map<number, GraphNode[]>();
+    for (const n of mapped) {
+      if (!n.isReturn && n.parent_task_id != null && isEphAgent(n.receiver_agent_id)) {
+        const arr = batchGroups.get(n.parent_task_id) || [];
+        arr.push(n);
+        batchGroups.set(n.parent_task_id, arr);
+      }
+    }
+    const emittedBatches = new Set<number>();
+    const out: GraphNode[] = [];
+    for (const n of mapped) {
+      if (!n.isReturn && n.parent_task_id != null && isEphAgent(n.receiver_agent_id)) {
+        const group = batchGroups.get(n.parent_task_id) || [];
+        if (group.length > 1) {
+          if (emittedBatches.has(n.parent_task_id)) continue;
+          emittedBatches.add(n.parent_task_id);
+          const passCount = group.filter(g => g.status === 'COMPLETED').length;
+          const models = Array.from(new Set(group.map(g => {
+            const m = (this.agentMap.get(g.receiver_agent_id)?.task_state as any)?.model;
+            return m ? String(m).split('/').pop()?.replace(/-preview$|-latest$/i, '') : '';
+          }).filter(Boolean)));
+          out.push({
+            ...n,
+            isEphemeralBatch: true,
+            batchChildren: group,
+            batchPassCount: passCount,
+            batchModelsSummary: models.slice(0, 3).join(', ') + (models.length > 3 ? ` +${models.length - 3}` : ''),
+          });
+          continue;
+        }
+      }
+      out.push(n);
+    }
+    return out;
   }
 
   measure(): void {
@@ -133,7 +180,23 @@ export class LineageComponent implements OnChanges, AfterViewInit, OnDestroy {
     this.cdr.detectChanges();
   }
 
-  cx(n: GraphNode): number { return this.xOf(n.receiver_agent_id || 'user'); }
+  cx(n: GraphNode): number {
+    const id = n.receiver_agent_id || 'user';
+    if (id !== 'user' && this.agentMap.get(id)?.is_ephemeral) return this.xOf('__ephemeral__');
+    return this.xOf(id);
+  }
+  isBatchExpanded(n: GraphNode): boolean { return this.expandedBatches.has(String(n.parent_task_id ?? n.id)); }
+  toggleBatch(n: GraphNode, ev: Event): void {
+    ev.stopPropagation();
+    const k = String(n.parent_task_id ?? n.id);
+    if (this.expandedBatches.has(k)) this.expandedBatches.delete(k); else this.expandedBatches.add(k);
+    setTimeout(() => this.measure(), 0);
+  }
+  openAgentTrace(agentId: string, ev: Event): void {
+    ev.stopPropagation();
+    const a = this.agentMap.get(agentId);
+    if (a) this.selection.select(a);
+  }
   private xOf(id: string): number {
     if (!id || id === 'user') return 10; // align user-origin with first agent lane
     return 10 + (this.agentLane.get(id) ?? 0) * this.laneW;
@@ -154,13 +217,14 @@ export class LineageComponent implements OnChanges, AfterViewInit, OnDestroy {
       return null;
     };
 
-    const agents = Array.from(this.agentLane.entries()).map(([id, lane]) => ({ id, lane, x: this.xOf(id), color: this.agentColor(id), label: this.label(id) }));
+    const agents = Array.from(this.agentLane.entries()).map(([id, lane]) => ({ id, lane, x: this.xOf(id), color: id === '__ephemeral__' ? 'var(--accent-amber, #f59e0b)' : this.agentColor(id), label: id === '__ephemeral__' ? 'Efímeros' : this.label(id), isEphemeral: id === '__ephemeral__' }));
     return agents.map(agent => {
+      const laneOf = (aid?: string | null) => (aid && this.agentMap.get(aid)?.is_ephemeral) ? '__ephemeral__' : (aid || 'user');
       // Lifeline spans only the agent's actual vertex/activity rows (ends at last participation, e.g. Pam at her final response).
       const indices: number[] = [];
       this.nodes.forEach((n, i) => {
-        const actor = n.sender_agent_id === 'user' ? n.receiver_agent_id : n.sender_agent_id; // root user->agent counts at agent
-        if (n.receiver_agent_id === agent.id || actor === agent.id) indices.push(i);
+        const actor = n.sender_agent_id === 'user' ? laneOf(n.receiver_agent_id) : laneOf(n.sender_agent_id);
+        if (laneOf(n.receiver_agent_id) === agent.id || actor === agent.id) indices.push(i);
       });
       if (!indices.length) return { ...agent, segments: [] as LifelineSegment[] };
       const yStart = this.cy[Math.min(...indices)] || 0;

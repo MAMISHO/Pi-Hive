@@ -32,13 +32,13 @@ function normalizeModels(raw: any): Array<{ provider: string; models: string[] }
   walk(raw);
   return Array.from(map.entries()).map(([provider, models]) => ({ provider, models: Array.from(models).sort() })).sort((a, b) => a.provider.localeCompare(b.provider));
 }
-async function getPiModels(agentDir?: string): Promise<Array<{ provider: string; models: string[] }>> {
+async function getPiModels(agentDir?: string, forceRefresh = false): Promise<Array<{ provider: string; models: string[] }>> {
   try {
     const pi = await import('@earendil-works/pi-coding-agent') as any;
     const cwd = process.cwd();
     const dir = agentDir ? path.resolve(agentDir) : path.resolve(cwd);
 
-    // Prefer full service/runtime creation so packages/extensions (e.g. antigravity-acp) register providers/models
+    // Prefer full service/runtime creation so packages/extensions (e.g. antigravity-acp, cmd-acp) register providers/models
     if (typeof pi.createAgentSessionServices === 'function') {
       const SettingsManager = pi.SettingsManager;
       const settingsManager = SettingsManager?.create ? SettingsManager.create(cwd, dir) : undefined;
@@ -48,6 +48,9 @@ async function getPiModels(agentDir?: string): Promise<Array<{ provider: string;
         settingsManager,
       });
       const rt = services?.modelRuntime;
+      if (forceRefresh && typeof rt?.refresh === 'function') {
+        try { await rt.refresh(); } catch {}
+      }
       const avail = rt?.getAvailableSnapshot?.() || [];
       const all = avail.length ? avail : (rt?.getAllModels?.() || rt?.getModels?.() || []);
       return normalizeModels(all);
@@ -55,7 +58,7 @@ async function getPiModels(agentDir?: string): Promise<Array<{ provider: string;
 
     const ModelRuntime = pi.ModelRuntime;
     if (ModelRuntime) {
-      const opts: any = { refreshOnCreate: false, allowModelNetwork: false, agentDir: dir };
+      const opts: any = { refreshOnCreate: forceRefresh, allowModelNetwork: forceRefresh, agentDir: dir };
       const rt = await ModelRuntime.create(opts);
       const avail = rt.getAvailableSnapshot?.() || [];
       const all = avail.length ? avail : (rt.getAllModels?.() || rt.getModels?.() || []);
@@ -167,10 +170,11 @@ export class AgentController {
     return this.decorateList(all);
   }
   @Get('admin/all') async findAllAdmin(): Promise<any[]> { return this.decorateList(await this.agentRepository.getAll()); }
-  @Get('models') async listModels(): Promise<Array<{provider:string;models:string[]}>> {
+  @Get('models') async listModels(@Query('refresh') refresh?: string): Promise<Array<{provider:string;models:string[]}>> {
     let agentDir = '';
     try { agentDir = await this.appSettings.resolvePiAgentDir(); } catch {}
-    return await getPiModels(agentDir);
+    const forceRefresh = refresh === 'true' || refresh === '1';
+    return await getPiModels(agentDir, forceRefresh);
   }
 
   @Get('models/thinking-levels')

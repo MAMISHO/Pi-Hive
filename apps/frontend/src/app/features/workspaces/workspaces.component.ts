@@ -222,6 +222,23 @@ import { SystemPromptsService, ISystemPrompt } from '../../core/services/system-
 
       <div class="step"><strong>4) HITL & comportamiento</strong></div>
       <label class="row"><input type="checkbox" [(ngModel)]="hitlEnabled" /> Habilitar Human-in-the-loop (por defecto: off). Si está off, las comunicaciones son automáticas.</label>
+      <label>Timeout de inactividad por turno (s)
+        <input type="number" [(ngModel)]="turnIdleSeconds" placeholder="120" min="30" max="1800" />
+      </label>
+      <label>Sandbox Mode
+        <select [(ngModel)]="sandboxMode">
+          <option value="off">Off (sin restricción de rutas)</option>
+          <option value="allowed_paths">Allowed Paths (solo rutas permitidas)</option>
+        </select>
+      </label>
+      @if (sandboxMode === 'allowed_paths') {
+        <label>Allowed Paths (una ruta absoluta por línea)
+          <textarea [(ngModel)]="allowedPathsText" rows="3" placeholder="/Users/mamisho/dev/proyecto&#10;/tmp/staging"></textarea>
+        </label>
+      }
+      <label>Timeout máximo por turno (s)
+        <input type="number" [(ngModel)]="turnMaxSeconds" placeholder="600" min="120" max="7200" />
+      </label>
 
       <div class="step"><strong>5) Límite de tokens por turno</strong></div>
       <label class="row">
@@ -313,6 +330,10 @@ export class WorkspacesComponent implements OnInit {
   wsName=''; wsPrompt=''; roleBindings='';
   chiefNickname=''; modelProviders: Array<{provider:string;models:string[]}>=[]; selectedProvider=''; selectedModelId=''; chiefModel=''; chiefColor=this.randColor(); chiefInstruction=''; useCustomChiefPrompt=false; customChiefPrompt=''; hitlEnabled=false;
   tokenLimitEnabled = false; maxTokensPerTask: number | null = 1200000;
+  turnIdleSeconds: number | null = 120;
+  sandboxMode: 'off' | 'allowed_paths' = 'off';
+  allowedPathsText = '';
+  turnMaxSeconds: number | null = 600;
   // config modal
   configOpen=false; piAgentDir=''; appSettingsDefaults: {piAgentDir?: string} = {}; appSettingsEffective: {piAgentDir?: string} = {}; savingSettings=false; settingsMsg=''; settingsErr='';
   wizardProvider=''; wizardModelId=''; wizardThinkingLevel: 'off'|'low'|'medium'|'high' = 'medium';
@@ -463,9 +484,9 @@ export class WorkspacesComponent implements OnInit {
   }
 
   async deleteWorkspace(w:IWorkspace){ const ok = await this.feedback.confirm({ title: 'Eliminar workspace', message: `Eliminar workspace "${w.name}" (${w.path})?\nEsto eliminará sus agentes y tareas.`, confirmLabel: 'Eliminar', danger: true }); if(!ok) return; this.ws.delete(w.id).subscribe({ next: ()=>{ this.feedback.success(`Workspace "${w.name}" eliminado.`); this.load(); }, error: ()=> this.feedback.error('No se pudo eliminar el workspace.') }); }
-  openCreate(){ this.editWs=null; this.resetWizard(); this.wizardOpen=true; this.chiefNickname='Chief-'+Math.random().toString(36).slice(2,5); this.chiefColor=this.randColor(); this.tokenLimitEnabled = false; this.maxTokensPerTask = 1200000; this.memoryEnabled = false; this.memoryStatusLoaded = false; this.memoryUserTouched = false; this.loadSettings(() => { if (!this.memoryUserTouched) this.memoryEnabled = !!(this.memoryStatus?.globalEnabled && this.memoryStatus?.configured); }); }
-  openEdit(w:IWorkspace){ this.editWs=w; this.resetWizard(); this.wizardOpen=true; this.wsName=w.name; this.hitlEnabled=!!w.hitl_enabled; this.tokenLimitEnabled = (w as any).token_limit_enabled === true; this.maxTokensPerTask = (w as any).max_tokens_per_task != null ? Number((w as any).max_tokens_per_task) : 1200000; this.wsPrompt = (w as any).workspace_prompt || ''; this.roleBindings = (w as any).role_bindings || ''; this.memoryEnabled = (w as any).memory_enabled === true; this.memoryStatusLoaded = false; this.memoryUserTouched = false; this.loadSettings(); }
-  resetWizard(){ this.error=''; this.saving=false; this.newPath=''; this.browseVisible=false; this.wsName=''; this.wsPrompt=''; this.roleBindings=''; this.chiefNickname=''; this.chiefColor=''; this.selectedProvider=''; this.selectedModelId=''; this.chiefModel=''; this.chiefInstruction=''; this.useCustomChiefPrompt=false; this.customChiefPrompt=''; this.hitlEnabled=false; this.tokenLimitEnabled=false; this.maxTokensPerTask=1200000; this.memoryEnabled=false; this.memoryUserTouched=false; }
+  openCreate(){ this.editWs=null; this.resetWizard(); this.wizardOpen=true; this.chiefNickname='Chief-'+Math.random().toString(36).slice(2,5); this.chiefColor=this.randColor(); this.tokenLimitEnabled = false; this.maxTokensPerTask = 1200000; this.turnIdleSeconds = 120; this.turnMaxSeconds = 600; this.memoryEnabled = false; this.memoryStatusLoaded = false; this.memoryUserTouched = false; this.loadSettings(() => { if (!this.memoryUserTouched) this.memoryEnabled = !!(this.memoryStatus?.globalEnabled && this.memoryStatus?.configured); }); }
+  openEdit(w:IWorkspace){ this.editWs=w; this.resetWizard(); this.wizardOpen=true; this.wsName=w.name; this.hitlEnabled=!!w.hitl_enabled; this.tokenLimitEnabled = (w as any).token_limit_enabled === true; this.maxTokensPerTask = (w as any).max_tokens_per_task != null ? Number((w as any).max_tokens_per_task) : 1200000; this.turnIdleSeconds = (w as any).turn_idle_seconds != null ? Number((w as any).turn_idle_seconds) : 120; this.turnMaxSeconds = (w as any).turn_max_seconds != null ? Number((w as any).turn_max_seconds) : 600; this.sandboxMode = (w as any).sandbox_mode === 'allowed_paths' ? 'allowed_paths' : 'off'; this.allowedPathsText = Array.isArray((w as any).allowed_paths) ? (w as any).allowed_paths.join('\n') : ''; this.wsPrompt = (w as any).workspace_prompt || ''; this.roleBindings = (w as any).role_bindings || ''; this.memoryEnabled = (w as any).memory_enabled === true; this.memoryStatusLoaded = false; this.memoryUserTouched = false; this.loadSettings(); }
+  resetWizard(){ this.error=''; this.saving=false; this.newPath=''; this.browseVisible=false; this.wsName=''; this.wsPrompt=''; this.roleBindings=''; this.chiefNickname=''; this.chiefColor=''; this.selectedProvider=''; this.selectedModelId=''; this.chiefModel=''; this.chiefInstruction=''; this.useCustomChiefPrompt=false; this.customChiefPrompt=''; this.hitlEnabled=false; this.tokenLimitEnabled=false; this.maxTokensPerTask=1200000; this.turnIdleSeconds=120; this.turnMaxSeconds=600; this.sandboxMode='off'; this.allowedPathsText=''; this.memoryEnabled=false; this.memoryUserTouched=false; }
   browse(p:string){ this.browseVisible=true; this.ws.browseDirs(p||undefined).subscribe(r=>{ this.browseCurrent=r.current; this.browseParent=r.parent; this.browseDirs=r.dirs||[]; if(r.error) this.error=r.error; }); }
   useFolder(){ this.newPath=this.browseCurrent; this.browseVisible=false; this.wsName=this.newPath.split('/').filter(Boolean).pop()||'workspace'; }
   currentModels(): string[] { const p=this.modelProviders.find(x=>x.provider===this.selectedProvider); return p?p.models:[]; }
@@ -476,7 +497,10 @@ export class WorkspacesComponent implements OnInit {
     if(this.editWs){
       this.saving=true;
       const tokLimit = this.tokenLimitEnabled ? (Number(this.maxTokensPerTask) || 1200000) : null;
-      this.ws.update(this.editWs.id,{name:this.wsName||this.editWs.name, hitl_enabled:this.hitlEnabled, token_limit_enabled: !!this.tokenLimitEnabled, max_tokens_per_task: tokLimit, workspace_prompt: (this.wsPrompt||'').trim() || null, role_bindings: (this.roleBindings||'').trim() || null, memory_enabled: !!this.memoryEnabled} as any).subscribe({next:()=>{this.wizardOpen=false; this.saving=false; this.load(); this.ws.refreshActive();}, error:(e)=>{this.error=e?.error?.message||'Error'; this.saving=false;}});
+      const turnIdle = this.turnIdleSeconds != null && Number(this.turnIdleSeconds) > 0 ? Number(this.turnIdleSeconds) : 120;
+      const turnMax = this.turnMaxSeconds != null && Number(this.turnMaxSeconds) > 0 ? Number(this.turnMaxSeconds) : 600;
+      const parsedAllowedPaths = this.allowedPathsText.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      this.ws.update(this.editWs.id,{name:this.wsName||this.editWs.name, hitl_enabled:this.hitlEnabled, token_limit_enabled: !!this.tokenLimitEnabled, max_tokens_per_task: tokLimit, turn_idle_seconds: turnIdle, turn_max_seconds: turnMax, sandbox_mode: this.sandboxMode, allowed_paths: parsedAllowedPaths, workspace_prompt: (this.wsPrompt||'').trim() || null, role_bindings: (this.roleBindings||'').trim() || null, memory_enabled: !!this.memoryEnabled} as any).subscribe({next:()=>{this.wizardOpen=false; this.saving=false; this.load(); this.ws.refreshActive();}, error:(e)=>{this.error=e?.error?.message||'Error'; this.saving=false;}});
       return;
     }
     if(!this.newPath.trim()) { this.error='La carpeta es obligatoria'; return; }
@@ -485,7 +509,9 @@ export class WorkspacesComponent implements OnInit {
     this.saving=true; this.chiefModel=`${this.selectedProvider}/${this.selectedModelId}`;
     const memPayload = (this.memoryStatusLoaded && this.memoryGlobalEnabled && this.memoryConfigured) ? !!this.memoryEnabled : undefined;
     const tokLimit = this.tokenLimitEnabled ? (Number(this.maxTokensPerTask) || 1200000) : null;
-    this.ws.create(this.wsName||'workspace', this.newPath.trim(), this.hitlEnabled, (this.wsPrompt||'').trim() || null, memPayload as any, !!this.tokenLimitEnabled, tokLimit).subscribe({
+    const turnIdle = this.turnIdleSeconds != null && Number(this.turnIdleSeconds) > 0 ? Number(this.turnIdleSeconds) : 120;
+    const turnMax = this.turnMaxSeconds != null && Number(this.turnMaxSeconds) > 0 ? Number(this.turnMaxSeconds) : 600;
+    this.ws.create(this.wsName||'workspace', this.newPath.trim(), this.hitlEnabled, (this.wsPrompt||'').trim() || null, memPayload as any, !!this.tokenLimitEnabled, tokLimit, turnIdle, turnMax).subscribe({
       next:(ws)=>{
         const finish=()=>{ const chief:any={ id:`chief-${Date.now().toString(36)}`, name:this.chiefNickname||'Chief', nickname:this.chiefNickname||'Chief', role:'CHIEF', status:'IDLE', workspace_id:ws.id, color:this.chiefColor, additional_instruction:this.chiefInstruction||null, inject_context:true, task_state:{model:this.chiefModel} };
           this.agents.create(chief).subscribe({ next:()=>{ this.ws.refreshActive(); this.wizardOpen=false; this.saving=false; this.load(); setTimeout(()=>this.router.navigateByUrl(`/workspaces/${ws.id}/swarm-monitor`), 50); }, error:(e)=>{this.error=e?.error?.message||'Error creando chief (¿color duplicado?)'; this.saving=false;} });

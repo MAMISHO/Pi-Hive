@@ -112,6 +112,8 @@ export class CreateAgentModalComponent implements OnInit {
       this.memoryTouched = false;
       // refresh workspace-derived default when opening create modal
       if (!this._agent) this.syncMemoryDefaultFromWorkspace();
+      // refresh model list on demand when opening modal
+      this.loadModels(true);
       // ensure effort options/level are loaded when opening (edit or create)
       if (this.selectedProvider && this.selectedModelId) this.loadThinkingLevels(!this._agent);
     }
@@ -172,7 +174,10 @@ export class CreateAgentModalComponent implements OnInit {
   ngOnInit(): void {
     this.ws.active$.subscribe(w => { this.activeWs = w; if (!this.isEdit) this.syncMemoryDefaultFromWorkspace(); });
     this.ws.refreshActive();
-    this.agentService.getModels().subscribe({
+    this.loadModels(false);
+  }
+  loadModels(refresh = false): void {
+    this.agentService.getModels(refresh).subscribe({
       next: (providers) => {
         this.modelProviders = providers || [];
         if (this.isEdit && this.selectedProvider && this.selectedModelId) {

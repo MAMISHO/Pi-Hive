@@ -59,7 +59,7 @@ export class PromptBuilderService {
     });
   }
 
-  async buildSystem(params: { agent: IAgent; team: IAgent[]; memoryEffective?: boolean; memoryToolNames?: string[]; stageDir?: string | null }): Promise<string> {
+  async buildSystem(params: { agent: IAgent; team: IAgent[]; memoryEffective?: boolean; memoryToolNames?: string[]; stageDir?: string | null; supportsVision?: boolean; visionFallbackTools?: string[] }): Promise<string> {
     const { agent, team } = params;
     const contextMode = (agent as any).context_mode || ((agent as any).inject_context === false ? 'isolated' : 'full');
     const profile = (agent as any).coordination_profile || agent.role || 'STANDARD';
@@ -76,6 +76,14 @@ export class PromptBuilderService {
       ? `\n[INSTRUCCIÓN DEL AGENTE]\n${agent.additional_instruction.trim()}`
       : '';
 
+    let visionFallbackBlock = '';
+    if (params.supportsVision === false) {
+      const visionToolsList = (params.visionFallbackTools || []).length > 0
+        ? (params.visionFallbackTools || []).join(', ')
+        : 'browserlens_analyze_image, browserlens_compare_images';
+      visionFallbackBlock = `\n[FALLBACK DE VISIÓN]\n- Tu modelo no soporta visión nativa. NO uses \`read\` sobre imágenes (.png/.jpg/.webp); usa ${visionToolsList} para inspeccionar o comparar capturas.`;
+    }
+
     if (contextMode === 'isolated') {
       const miniIdentity = [
         `[PI-HIVE SYSTEM · agente independiente]`,
@@ -83,7 +91,7 @@ export class PromptBuilderService {
         wsPath ? `- Directorio de trabajo (cwd): ${wsPath}. Opera dentro de este path.` : '',
         stageDir && stageDir !== wsPath ? `- Directorio sandbox compartido (STAGE_DIR): ${stageDir}.` : '',
       ].filter(Boolean).join('\n');
-      return this.renderTemplateVars([miniIdentity, additional].filter(Boolean).join('\n\n').trim(), templateVars);
+      return this.renderTemplateVars([miniIdentity, additional, visionFallbackBlock].filter(Boolean).join('\n\n').trim(), templateVars);
     }
 
     const systemPrompt = (await this.resolveSystemPrompt(workspace)) || '';
@@ -242,6 +250,7 @@ export class PromptBuilderService {
       '',
       identity,                                              // per agent
       additional,                                            // per agent
+      ...(visionFallbackBlock ? [visionFallbackBlock] : []), // per model (non-vision fallback)
     ].filter((v, i, arr) => !(v === '' && arr[i - 1] === '')).join('\n'), templateVars);
   }
 

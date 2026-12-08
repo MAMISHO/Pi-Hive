@@ -17,6 +17,7 @@ import { IdentityResolverService } from './identity-resolver.service.js';
 import { PromptBuilderService } from './prompt-builder.service.js';
 import { resolveEffectiveSessionPolicy } from './session-policy.js';
 import { ToolBudgetGuard } from './tool-budget-guard.js';
+import { validateToolSandbox } from './sandbox-guard.js';
 import { accumulateRunUsage, createEmptyRunUsageTotals } from './usage-aggregation.js';
 import { PromptCatalogService } from '../../core/infra/prompts/prompt-catalog.service.js';
 import { RunTraceService } from './run-trace.service.js';
@@ -32,12 +33,18 @@ import { allowedToolsForTaskFlow, buildActiveRootGoalBlock, buildPlannerRoster, 
 import { spawnEphemeralWorker, ephemeralFanInCoordinator, type ThinkingLevel } from './ephemeral-worker.js';
 import { normalizeToolList, shouldEnforceAcpIsolation } from './tool-normalization.js';
 import { buildPassiveInspectionRecoveryNudge, buildPrematureClosureNudge, evaluatePrematureRootClosure } from './turn-recovery-guards.js';
+import { isPhantomDelegationNarration, isPhantomActionNarration } from './phantom-delegation-guard.js';
 import { taskEventEmitter } from '../task-queue/infra/persistence/sequalize/entities/task-queue.schema.js';
 import { AgentStatus } from '../agent/domain/models/agent-status.enum.js';
 import { AgentSessionHistoryEntity } from '../session-history/infra/persistence/sequalize/entities/agent-session-history.schema.js';
 import { AgentChatEventEntity } from '../chat-transcript/infra/persistence/sequalize/entities/agent-chat-event.schema.js';
 
 export const agentEventEmitter = new EventEmitter();
+export const taskLastActivityMap = new Map<number, string>();
+export function getTaskLastActivity(taskId?: number | null): string | null {
+  if (taskId == null) return null;
+  return taskLastActivityMap.get(taskId) ?? null;
+}
 
 @Injectable()
 export class AgentRunnerService implements OnModuleInit {
@@ -286,6 +293,7 @@ export class AgentRunnerService implements OnModuleInit {
     try {
       await this.executeTask(task);
     } finally {
+      if (task?.id != null) taskLastActivityMap.delete(task.id);
       this.processingAgents.delete(agentId);
       const q = this.pendingByAgent.get(agentId) || [];
       // dispatch callback-first
@@ -404,6 +412,10 @@ export class AgentRunnerService implements OnModuleInit {
       const agentModel = resolved.model;
       const agentRuntime = resolved.runtime;
       const agentModelRaw = resolved.raw;
+      const supportsVision = Array.isArray((resolved as any)?.model?.input)
+        ? (resolved as any).model.input.includes('image')
+        : true;
+      let visionFallbackTools: string[] = [];
 
       const taskQueueRepository = this.taskQueueRepository;
       const workspaceRepository = this.workspaceRepository;
@@ -844,7 +856,7 @@ export class AgentRunnerService implements OnModuleInit {
             return { content: [{ type: 'text' as const, text: 'plan_delegation no disponible durante [DELEGATION PROGRESS] (state=PROGRESS). Registra el avance y espera el [DELEGATION RESULT] final; no planifiques ni delegues en esta subcadena.' }], details: { ok: false } } as any;
           }
           if (delegationPlannedThisRun) {
-            return { content: [{ type: 'text' as const, text: 'plan_delegation ya fue invocada en este turno. Usa el tracking obtenido y ejecútalo paso a paso.' }], details: { ok: false } } as any;
+            return { content: [{ type: 'text' as const, text: 'El plan ya existe en este turno. NO vuelvas a llamar a `plan_delegation`; llama AHORA a `delegate_task` o `spawn_ephemeral_worker` para ejecutar el primer paso.' }], details: { ok: true, already_planned: true } } as any;
           }
           delegationPlannedThisRun = true;
           if (activePlanRef != null) {
@@ -885,7 +897,7 @@ export class AgentRunnerService implements OnModuleInit {
                 requesterLabel,
                 cwd,
                 idleTimeoutMs: 20_000,
-                hardMaxMs: 25_000,
+                hardMaxMs: Number(process.env.PI_HIVE_PLANNER_TIMEOUT_MS || 60_000),
               }),
               abortWatcher,
             ]) as any;
@@ -1086,7 +1098,7 @@ export class AgentRunnerService implements OnModuleInit {
         ? ['mcp__nexo_palace__memory_query','mcp__nexo_palace__memory_trace','mcp__nexo_palace__memory_path','mcp__nexo_palace__memory_status']
         : [];
       let memoryToolNames = [...memoryToolNamesSeed];
-      let systemPrompt = await this.promptBuilder.buildSystem({ agent, team: availableAgents, memoryEffective, memoryToolNames });
+      let systemPrompt = await this.promptBuilder.buildSystem({ agent, team: availableAgents, memoryEffective, memoryToolNames, supportsVision, visionFallbackTools });
       let systemPromptHash = createHash('sha1').update(String(systemPrompt || '')).digest('hex');
       const hasInjectedContext = !!String(systemPrompt || '').trim();
       const storedHash = (agent as any).system_prompt_hash || this.systemPromptHashByAgent.get(agent.id);
@@ -1190,6 +1202,20 @@ export class AgentRunnerService implements OnModuleInit {
             ? 25
             : 35),
       );
+      const wsSandboxMode = (workspace as any)?.sandbox_mode;
+      const wsAllowedPaths: string[] = Array.isArray((workspace as any)?.allowed_paths)
+        ? (workspace as any).allowed_paths.map((p: any) => String(p || '').trim()).filter(Boolean)
+        : [];
+      if (wsSandboxMode === 'allowed_paths' && wsAllowedPaths.length > 0) {
+        process.env.PI_CMD_ACP_ALLOWED_PATHS = JSON.stringify(wsAllowedPaths);
+        if (String((agent as any)?.task_state?.model || '').toLowerCase().startsWith('cmd-acp/')) {
+          process.env.PI_CMD_ACP_PERMISSION_MODE = 'auto_edit';
+        }
+      } else {
+        delete process.env.PI_CMD_ACP_ALLOWED_PATHS;
+        delete process.env.PI_CMD_ACP_PERMISSION_MODE;
+      }
+
       const toolBudgetGuard = new ToolBudgetGuard({
         maxToolCalls: maxToolCallsPerTurn > 0 ? maxToolCallsPerTurn : 25,
       });
@@ -1199,6 +1225,14 @@ export class AgentRunnerService implements OnModuleInit {
           const name = String(event?.toolName || event?.tool_name || event?.name || '');
           if (!name) return undefined;
           const input = event?.input ?? event?.args ?? {};
+          const sandboxCheck = validateToolSandbox(
+            input,
+            (workspace as any)?.sandbox_mode,
+            (workspace as any)?.allowed_paths,
+          );
+          if (!sandboxCheck.allowed) {
+            return { block: true as const, reason: sandboxCheck.violation };
+          }
           const check = toolBudgetGuard.beforeCall(name, input);
           if (!check.allow) {
             return { block: true as const, reason: check.cachedMessage };
@@ -1290,24 +1324,42 @@ export class AgentRunnerService implements OnModuleInit {
             mcpToolsActivated = true;
           }
           const activeTools: string[] = typeof (session as any).getActiveToolNames === 'function' ? (session as any).getActiveToolNames() : allNames;
+          const runtimeVisionTools = Array.from(new Set(allNames.filter((n: string) => /browserlens.*(analyze_image|compare_images)/i.test(n))));
+          const visionToolsChanged = !supportsVision && (runtimeVisionTools.length !== visionFallbackTools.length || runtimeVisionTools.some((n) => !visionFallbackTools.includes(n)));
+          if (visionToolsChanged) {
+            visionFallbackTools = runtimeVisionTools;
+          }
           // If memory is effective, sync skill/prompt with ACTUAL exposed MCP tool names (alias/prefix can vary).
           if (memoryEffective) {
             const runtimeMemoryTools = Array.from(new Set(allNames.filter((name: string) => /^mcp__.*__memory_/i.test(name) || /^memory_/i.test(name))));
             if (runtimeMemoryTools.length) {
               const same = runtimeMemoryTools.length === memoryToolNames.length && runtimeMemoryTools.every((n) => memoryToolNames.includes(n));
-              if (!same || !systemPromptSyncedWithTools) {
+              if (!same || visionToolsChanged || !systemPromptSyncedWithTools) {
                 memoryToolNames = runtimeMemoryTools;
                 try {
-                  systemPrompt = await this.promptBuilder.buildSystem({ agent, team: availableAgents, memoryEffective, memoryToolNames });
+                  systemPrompt = await this.promptBuilder.buildSystem({ agent, team: availableAgents, memoryEffective, memoryToolNames, supportsVision, visionFallbackTools });
                   systemPromptHash = createHash('sha1').update(String(systemPrompt || '')).digest('hex');
                   this.applySystemPrompt(session, systemPrompt);
                 } catch {}
                 systemPromptSyncedWithTools = true;
               }
+            } else if (visionToolsChanged) {
+              try {
+                systemPrompt = await this.promptBuilder.buildSystem({ agent, team: availableAgents, memoryEffective, memoryToolNames, supportsVision, visionFallbackTools });
+                systemPromptHash = createHash('sha1').update(String(systemPrompt || '')).digest('hex');
+                this.applySystemPrompt(session, systemPrompt);
+              } catch {}
+              systemPromptSyncedWithTools = true;
             } else if (!systemPromptSyncedWithTools) {
               try { this.applySystemPrompt(session, systemPrompt); } catch {}
               systemPromptSyncedWithTools = true;
             }
+          } else if (visionToolsChanged) {
+            try {
+              systemPrompt = await this.promptBuilder.buildSystem({ agent, team: availableAgents, memoryEffective, memoryToolNames, supportsVision, visionFallbackTools });
+              systemPromptHash = createHash('sha1').update(String(systemPrompt || '')).digest('hex');
+              this.applySystemPrompt(session, systemPrompt);
+            } catch {}
           }
           if (needsActivation || force) {
             this.trace.record({ runId, agentId: agent.id, eventType: 'session_tools_activated', taskId: task.id, workspaceId,
@@ -1330,10 +1382,14 @@ export class AgentRunnerService implements OnModuleInit {
           loadedToolNames = await activateLoadedMcpTools(true);
         }
         const runtimeMemoryTools = Array.from(new Set((loadedToolNames || []).filter((n: string) => /^mcp__.*__memory_/i.test(n) || /^memory_/i.test(n))));
-        if (memoryEffective && runtimeMemoryTools.length) {
-          memoryToolNames = runtimeMemoryTools;
+        const runtimeVisionTools = Array.from(new Set((loadedToolNames || []).filter((n: string) => /browserlens.*(analyze_image|compare_images)/i.test(n))));
+        if (runtimeVisionTools.length) {
+          visionFallbackTools = runtimeVisionTools;
+        }
+        if ((memoryEffective && runtimeMemoryTools.length) || (!supportsVision && runtimeVisionTools.length)) {
+          if (memoryEffective && runtimeMemoryTools.length) memoryToolNames = runtimeMemoryTools;
           try {
-            systemPrompt = await this.promptBuilder.buildSystem({ agent, team: availableAgents, memoryEffective, memoryToolNames });
+            systemPrompt = await this.promptBuilder.buildSystem({ agent, team: availableAgents, memoryEffective, memoryToolNames, supportsVision, visionFallbackTools });
             systemPromptHash = createHash('sha1').update(String(systemPrompt || '')).digest('hex');
             systemPromptSyncedWithTools = true;
           } catch {}
@@ -1370,7 +1426,7 @@ export class AgentRunnerService implements OnModuleInit {
       let turnTimedOut: 'idle' | 'max' | false = false;
       let lastObservedRunEvent: string | null = 'prompt_start';
       let activeToolExecutions = 0;
-      const markRunActivity = (type: string) => { if (!type) return; lastActivityAt = Date.now(); lastActivityType = type; lastObservedRunEvent = type; };
+      const markRunActivity = (type: string) => { if (!type) return; lastActivityAt = Date.now(); lastActivityType = type; lastObservedRunEvent = type; if (task?.id != null) taskLastActivityMap.set(task.id, new Date().toISOString()); };
       let abortResolve!: (reason: string) => void;
       const abortPromise = new Promise<string>((resolve) => { abortResolve = resolve; });
       this.runAborters.set(agent.id, { promise: abortPromise, resolve: abortResolve });
@@ -1706,26 +1762,41 @@ export class AgentRunnerService implements OnModuleInit {
         lastErrorMessage = null;
         willRetry = false;
         settledAborted = false;
+        turnTimedOut = false as any;
         markRunActivity('prompt_send');
-        const idleMs = Number(process.env.PI_HIVE_TURN_IDLE_MS || 120_000); // 2 min no stream/lifecycle activity when idle
+        const wsTurnIdleSeconds = Number((workspace as any)?.turn_idle_seconds);
+        const idleSecondsEnv = Number(process.env.PI_HIVE_TURN_IDLE_SECONDS);
+        const idleMs = Number.isFinite(wsTurnIdleSeconds) && wsTurnIdleSeconds > 0
+          ? wsTurnIdleSeconds * 1000
+          : (Number.isFinite(idleSecondsEnv) && idleSecondsEnv > 0
+            ? idleSecondsEnv * 1000
+            : Number(process.env.PI_HIVE_TURN_IDLE_MS || 120_000)); // 2 min no stream/lifecycle activity when idle
         const toolStallMs = Number(process.env.PI_HIVE_TOOL_STALL_MS || 300_000); // 5 min max for a single hung tool call
-        const hardMaxMs = Number(process.env.PI_HIVE_TURN_HARD_MAX_MS || 600_000); // 10 min absolute safety ceiling per turn
+        const wsTurnMaxSeconds = Number((workspace as any)?.turn_max_seconds);
+        const maxSecondsEnv = Number(process.env.PI_HIVE_TURN_MAX_SECONDS);
+        const hardMaxMs = Number.isFinite(wsTurnMaxSeconds) && wsTurnMaxSeconds > 0
+          ? wsTurnMaxSeconds * 1000
+          : (Number.isFinite(maxSecondsEnv) && maxSecondsEnv > 0
+            ? maxSecondsEnv * 1000
+            : Number(process.env.PI_HIVE_TURN_HARD_MAX_MS || 600_000)); // 10 min absolute safety ceiling per turn
         const promptStartedAt = Date.now();
         let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
         let timeoutResolve: ((v: string) => void) | null = null;
+        let timeoutSnapshot: { idleForMs: number; lastActivityType: string; lastObservedRunEvent: string } | null = null;
         const timeoutPromise = new Promise<string>((resolve) => {
           timeoutResolve = resolve;
           activeAbortTrigger = (reason: string) => {
             if (turnTimedOut) return;
             turnTimedOut = reason as any;
+            timeoutSnapshot = { idleForMs: Date.now() - lastActivityAt, lastActivityType, lastObservedRunEvent };
             resolve(reason);
           };
           const tick = () => {
             if (turnTimedOut) return;
             const now = Date.now();
-            if (now - promptStartedAt >= hardMaxMs) { turnTimedOut = 'max'; resolve('timeout_max'); return; }
-            if (activeToolExecutions > 0 && now - lastActivityAt >= toolStallMs) { turnTimedOut = 'tool_stall' as any; resolve('timeout_tool_stall'); return; }
-            if (activeToolExecutions === 0 && now - lastActivityAt >= idleMs) { turnTimedOut = 'idle'; resolve('timeout_idle'); return; }
+            if (now - promptStartedAt >= hardMaxMs) { turnTimedOut = 'max'; timeoutSnapshot = { idleForMs: now - lastActivityAt, lastActivityType, lastObservedRunEvent }; resolve('timeout_max'); return; }
+            if (activeToolExecutions > 0 && now - lastActivityAt >= toolStallMs) { turnTimedOut = 'tool_stall' as any; timeoutSnapshot = { idleForMs: now - lastActivityAt, lastActivityType, lastObservedRunEvent }; resolve('timeout_tool_stall'); return; }
+            if (activeToolExecutions === 0 && now - lastActivityAt >= idleMs) { turnTimedOut = 'idle'; timeoutSnapshot = { idleForMs: now - lastActivityAt, lastActivityType, lastObservedRunEvent }; resolve('timeout_idle'); return; }
             timeoutHandle = setTimeout(tick, 1000);
           };
           timeoutHandle = setTimeout(tick, 1000);
@@ -1742,6 +1813,7 @@ export class AgentRunnerService implements OnModuleInit {
         try {
           outcome = await Promise.race([promptPromise, timeoutPromise, abortWatch]);
         } finally {
+      if (task?.id != null) taskLastActivityMap.delete(task.id);
           if (timeoutHandle) clearTimeout(timeoutHandle);
           timeoutResolve = null;
           activeAbortTrigger = null;
@@ -1762,11 +1834,16 @@ export class AgentRunnerService implements OnModuleInit {
           } else if (isTimeout) {
             const kind = outcome === 'timeout_idle' ? 'idle' : (outcome === 'timeout_tool_stall' ? 'tool_stall' : 'max');
             lastStopReason = `timeout_${kind}`;
-            const idleForMs = Date.now() - lastActivityAt;
+            const idleForMs = timeoutSnapshot?.idleForMs ?? (Date.now() - lastActivityAt);
+            const snapLastType = timeoutSnapshot?.lastActivityType ?? lastActivityType;
+            const snapLastObs = timeoutSnapshot?.lastObservedRunEvent ?? lastObservedRunEvent;
             const elapsedMs = Date.now() - promptStartedAt;
-            runError = runError || `Turno sin progreso (${kind}): sin actividad ${Math.round(idleForMs / 1000)}s (último evento: ${lastActivityType}), transcurridos ${Math.round(elapsedMs / 1000)}s`;
-            this.trace.record({ runId, agentId: agent.id, eventType: `turn_timeout_${kind}`, taskId: task.id, workspaceId, eventData: { kind, idleMs, toolStallMs, hardMaxMs, idleForMs, elapsedMs, lastActivityType, lastObservedRunEvent } }).catch(() => {});
+            runError = runError || `Turno sin progreso (${kind}): sin actividad ${Math.round(idleForMs / 1000)}s (último evento: ${snapLastType}), transcurridos ${Math.round(elapsedMs / 1000)}s`;
+            this.trace.record({ runId, agentId: agent.id, eventType: `turn_timeout_${kind}`, taskId: task.id, workspaceId, eventData: { kind, idleMs, toolStallMs, hardMaxMs, idleForMs, elapsedMs, lastActivityType: snapLastType, lastObservedRunEvent: snapLastObs } }).catch(() => {});
             agentEventEmitter.emit('agent:run:error', { agentId: agent.id, workspaceId, taskId: task.id, runId, code: `turn_timeout_${kind}`, message: runError, emittedAt: Date.now() });
+            if (kind === 'idle') {
+              agentEventEmitter.emit('agent:stream:text', { agentId: agent.id, workspaceId, taskId: task.id, runId, seq: ++seq, kind: 'text', delta: `\n[Watchdog] Stream sin actividad por ${Math.round(idleMs / 1000)}s — abortando turno\n`, emittedAt: Date.now() });
+            }
             console.warn(`[AgentRunner] turn timeout ${kind} task=${task.id} run=${runId} idleForMs=${idleForMs} last=${lastActivityType}`);
           } else {
             settledAborted = true;
@@ -1777,6 +1854,16 @@ export class AgentRunnerService implements OnModuleInit {
       };
 
       await runPromptOnce(promptText);
+      // Auto-retry 1x on stream_stalled (timeout_idle) preserving disk state
+      if (lastStopReason === 'timeout_idle' && !settledAborted && !delegatedThisRun) {
+        console.warn(`[AgentRunner] stream_stalled on task=${task.id} run=${runId}, attempting 1x automatic continuation retry`);
+        agentEventEmitter.emit('agent:stream:text', { agentId: agent.id, workspaceId, taskId: task.id, runId, seq: ++seq, kind: 'text', delta: `\n[Watchdog] Reintentando turno (1x) tras stream_stalled…\n`, emittedAt: Date.now() });
+        await runPromptOnce('El turno anterior se interrumpió por inactividad del stream. Revisa el estado actual en disco y continúa con los puntos pendientes sin repetir lo ya completado.');
+        if (lastStopReason === 'timeout_idle') {
+          lastStopReason = 'stream_stalled';
+          runError = runError || 'stream_stalled: el stream volvió a congelarse tras el reintento automático.';
+        }
+      }
       // Auto-recovery on ACP isolation violation: instead of leaving the root task in HOLD,
       // abort the stray native shell/file call and give the orchestrator 1 strict corrective nudge
       // instructing it to use spawn_ephemeral_worker or delegate_task.
@@ -1872,6 +1959,33 @@ export class AgentRunnerService implements OnModuleInit {
         await runPromptOnce(this.promptBuilder.buildLengthRetryNudge({
           agent, taskPayload: task.payload, isDelegationResult, isRootUserCallback: callbackAtUserRoot, isRootFinalCallback, callbackContext: (task as any).callback_context ?? null,
         }));
+        text = assistantText.trim();
+        stopped = !this.activeSessions.has(agent.id) || (settledAborted && !turnTimedOut);
+      }
+      // Guard: CHIEF/ORCHESTRATOR narrated a delegation/retry with 0 tool calls -> 1 automatic nudge retry
+      let phantomDelegationNudged = false;
+      const phantomParams = {
+        role: (agent as any).role,
+        profile: (agent as any).profile,
+        toolCallsTotal,
+        finalText: text,
+        alreadyNudged: phantomDelegationNudged,
+      };
+      const isPhantomDeleg = isPhantomDelegationNarration(phantomParams);
+      const isPhantomAct = !isPhantomDeleg && isPhantomActionNarration(phantomParams);
+      if (!stopped && !turnTimedOut && !runError && !lastErrorMessage && lastStopReason !== 'error' && !delegatedThisRun && (isPhantomDeleg || isPhantomAct)) {
+        phantomDelegationNudged = true;
+        console.warn(`[AgentRunner] ${isPhantomDeleg ? 'phantom_delegation_narration' : 'phantom_action_narration'} task=${task.id} run=${runId} agent=${agent.nickname} (nudging once)`);
+        this.trace.record({ runId, agentId: agent.id, eventType: isPhantomDeleg ? 'phantom_delegation_narration' : 'phantom_action_narration', taskId: task.id, workspaceId, eventData: { toolCallsTotal, retry: true } }).catch(() => {});
+        agentEventEmitter.emit('agent:run:warning', { agentId: agent.id, workspaceId, taskId: task.id, runId, code: isPhantomDeleg ? 'phantom_delegation_narration' : 'phantom_action_narration', message: isPhantomDeleg ? 'Chief narrated a delegation or retry without calling a delegation tool; nudging once' : 'Agent narrated future action without calling any tool; nudging once', emittedAt: Date.now() });
+        discardStreamingEvents = true;
+        thinkBuf = '';
+        discardStreamingEvents = false;
+        await runPromptOnce(
+          isPhantomDeleg
+            ? '[SYSTEM NUDGE · delegación no ejecutada] Narraste una delegación o reintento en texto sin invocar `delegate_task` ni `spawn_ephemeral_worker`. Ejecuta la llamada a la tool AHORA en este turno.'
+            : '[SYSTEM NUDGE · acción no ejecutada] Narraste una acción o consulta futura en texto sin invocar ninguna herramienta (`toolCallsTotal === 0`). Ejecuta la herramienta real AHORA en lugar de narrarla.'
+        );
         text = assistantText.trim();
         stopped = !this.activeSessions.has(agent.id) || (settledAborted && !turnTimedOut);
       }
@@ -2353,6 +2467,7 @@ export class AgentRunnerService implements OnModuleInit {
       agentEventEmitter.emit('agent:run:error', { agentId: agent.id, workspaceId, taskId: task.id, runId, code: 'runner_error', message: String(error?.message || error), emittedAt: Date.now() });
       agentEventEmitter.emit('agent:run:finished', { agentId: agent.id, workspaceId, taskId: task.id, runId, outcome: 'error', errorMessage: String(error?.message || error), willRetry: false, aborted: false, emittedAt: Date.now() });
     } finally {
+      if (task?.id != null) taskLastActivityMap.delete(task.id);
       this.runAborters.delete(agent.id);
       // AgentRunner owns a short-lived SDK session per task. Shut down extension
       // handlers even when prompt setup or execution fails, then release listeners.

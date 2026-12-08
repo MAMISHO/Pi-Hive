@@ -164,6 +164,9 @@ import { effortFull, effortShort } from '../../core/utils/thinking-level.util';
                 >
                   <span class="status-dot eph-dot" [class]="statusClass(eph.status)" [class.is-active]="isActive(eph)" [style.--agent-color]="eph.color || statusBg(eph)"></span>
                   <span class="eph-name">{{ ephemeralShortName(eph) }}</span>
+                  @if (ephemeralModelShort(eph)) {
+                    <span class="model-chip">{{ ephemeralModelShort(eph) }}</span>
+                  }
                   <span class="eph-status" [class.live]="isActive(eph)" [class.hold]="isHold(eph)" [class.error]="eph.status === 'ERROR'">{{ ephemeralStatusText(eph) }}</span>
                 </button>
               }
@@ -223,12 +226,11 @@ import { effortFull, effortShort } from '../../core/utils/thinking-level.util';
     .agent-group{display:flex;flex-direction:column}
     .orphan-ephemerals-wrap{margin-top:8px;padding-top:4px;border-top:1px solid rgba(48,54,61,0.6)}
     .orphan-ephemerals-wrap .section-label{margin-top:8px}
-    .ephemeral-subgroup{position:relative;margin:2px 0 8px 14px;padding-left:12px;display:flex;flex-direction:column;gap:4px}
-    .ephemeral-subgroup::before{content:'';position:absolute;left:0;top:-2px;bottom:14px;width:1px;background:var(--border-color);transition:background var(--transition-fast)}
-    .ephemeral-subgroup.has-working::before{background:rgba(88,166,255,0.42)}
-    .orphan-ephemerals-wrap .ephemeral-subgroup{margin:0 0 8px 0;padding-left:0}
-    .orphan-ephemerals-wrap .ephemeral-subgroup::before,.orphan-ephemerals-wrap .ephemeral-toggle::before,.orphan-ephemerals-wrap .ephemeral-item::before{display:none}
-    .ephemeral-toggle{position:relative;width:100%;min-height:28px;display:flex;align-items:center;gap:6px;padding:4px 8px;border:1px solid var(--border-color);background:rgba(13,17,23,0.45);color:var(--text-secondary);border-radius:var(--radius-md);cursor:pointer;font-family:inherit;font-size:11.5px;line-height:1.2;text-align:left;transition:background var(--transition-fast),border-color var(--transition-fast),color var(--transition-fast)}
+    .ephemeral-subgroup{position:relative;margin:2px 0 8px 14px;padding-left:12px;border-left:1px dashed var(--border-color);display:flex;flex-direction:column;gap:4px}
+    .ephemeral-subgroup.has-working{border-left-color:rgba(88,166,255,0.48)}
+    .orphan-ephemerals-wrap .ephemeral-subgroup{margin:0 0 8px 0;padding-left:0;border-left:0}
+    .orphan-ephemerals-wrap .ephemeral-toggle::before,.orphan-ephemerals-wrap .ephemeral-item::before{display:none}
+    .ephemeral-toggle{position:relative;width:100%;min-height:28px;display:flex;align-items:center;gap:6px;padding:4px 8px;border:1px dashed var(--border-color);background:rgba(13,17,23,0.45);color:var(--text-secondary);border-radius:var(--radius-md);cursor:pointer;font-family:inherit;font-size:11.5px;line-height:1.2;text-align:left;transition:background var(--transition-fast),border-color var(--transition-fast),color var(--transition-fast)}
     .ephemeral-toggle::before{content:'';position:absolute;left:-13px;top:50%;width:12px;height:1px;background:var(--border-color);transition:background var(--transition-fast)}
     .ephemeral-subgroup.has-working .ephemeral-toggle::before{background:rgba(88,166,255,0.42)}
     .ephemeral-subgroup.has-working .ephemeral-toggle{border-color:rgba(88,166,255,0.3);background:rgba(88,166,255,0.05);color:var(--text-primary)}
@@ -267,6 +269,7 @@ import { effortFull, effortShort } from '../../core/utils/thinking-level.util';
     .eph-dot.hold{background:var(--accent-amber)}
     .eph-dot.error{background:var(--accent-red)}
     .eph-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;color:var(--text-primary);transition:color var(--transition-fast)}
+    .model-chip{font-family:var(--font-mono);font-size:9.5px;color:var(--text-secondary);background:rgba(255,255,255,0.04);border:1px dashed var(--border-color);border-radius:4px;padding:1px 4px;max-width:78px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex-shrink:0}
     .eph-status{font-size:10px;font-family:var(--font-mono);font-variant-numeric:tabular-nums;color:var(--text-muted);flex-shrink:0}
     .eph-status.live{color:var(--accent-blue);font-weight:600}
     .eph-status.hold{color:var(--accent-amber);font-weight:500}
@@ -427,6 +430,7 @@ export class SidebarLeftComponent implements OnInit, OnDestroy {
   toggleMenu(agent: IAgent, ev: Event): void { ev.stopPropagation(); this.menuFor = this.menuFor === agent.id ? null : agent.id; }
   @HostListener('document:click') closeMenu(): void { this.menuFor = null; }
   modelOf(agent: IAgent): string { const ts = agent.task_state as any; const m = ts?.model ? String(ts.model).split('/').pop() : agent.name; const eff = effortShort((agent as any).thinkingLevel || ts?.thinkingLevel); return eff ? `${m} · ${eff}` : String(m||''); }
+  ephemeralModelShort(agent: IAgent): string { const ts = agent.task_state as any; const raw = ts?.model ? String(ts.model).split('/').pop() || '' : ''; return raw.replace(/-preview$|-latest$/i, ''); }
   modelTitle(agent: IAgent): string { const ts = agent.task_state as any; const m = ts?.model ? String(ts.model).split('/').pop() : agent.name; const eff = effortFull((agent as any).thinkingLevel || ts?.thinkingLevel); const effS = effortShort((agent as any).thinkingLevel || ts?.thinkingLevel); return effS ? `${m} — esfuerzo: ${eff}` : String(m||''); }
   select(agent: IAgent, ev?: Event): void {
     ev?.stopPropagation();

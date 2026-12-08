@@ -11,6 +11,10 @@ export interface IWorkspace {
   hitl_enabled: boolean;
   token_limit_enabled?: boolean | null;
   max_tokens_per_task?: number | null;
+  turn_idle_seconds?: number | null;
+  turn_max_seconds?: number | null;
+  sandbox_mode?: 'off' | 'allowed_paths';
+  allowed_paths?: string[];
   memory_enabled?: boolean | null;
   created_at: Date | string | null;
 }

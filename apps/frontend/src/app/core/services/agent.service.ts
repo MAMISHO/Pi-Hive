@@ -18,7 +18,7 @@ export class AgentService {
   getAll(): Observable<IAgent[]> { return this.http.get<IAgent[]>(`${BASE_URL}/agents`); }
   getByWorkspace(workspaceId: string): Observable<IAgent[]> { return this.http.get<IAgent[]>(`${BASE_URL}/workspaces/${encodeURIComponent(workspaceId)}/agents`); }
   getAllAdmin(): Observable<IAgent[]> { return this.http.get<IAgent[]>(`${BASE_URL}/agents/admin/all`); }
-  getModels(): Observable<ModelProvider[]> { return this.http.get<ModelProvider[]>(`${BASE_URL}/agents/models`); }
+  getModels(refresh = false): Observable<ModelProvider[]> { return this.http.get<ModelProvider[]>(`${BASE_URL}/agents/models${refresh ? '?refresh=true' : ''}`); }
   getModelThinkingLevels(provider: string, modelId: string): Observable<{ available: string[]; default: string; reasoning: boolean }> { return this.http.get<{ available: string[]; default: string; reasoning: boolean }>(`${BASE_URL}/agents/models/thinking-levels`, { params: { provider, modelId } }); }
   setThinkingLevel(id: string, thinkingLevel: string): Observable<any> { return this.http.put(`${BASE_URL}/agents/${id}/thinking-level`, { thinkingLevel }); }
   getById(id: string): Observable<IAgent> { return this.http.get<IAgent>(`${BASE_URL}/agents/${id}`); }

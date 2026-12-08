@@ -273,6 +273,28 @@ describe('PromptBuilderService migration prompt layers', () => {
     expect(prompt).not.toContain('{{SANDBOX_DIR}}');
     expect(prompt).not.toContain('{{WORKSPACE_PATH}}');
   });
+
+  it('omits vision fallback block when supportsVision is true or omitted', async () => {
+    const omitted = await builder.buildSystem({ agent, team: [agent, worker] });
+    const supported = await builder.buildSystem({ agent, team: [agent, worker], supportsVision: true });
+    expect(omitted).not.toContain('[FALLBACK DE VISIÓN]');
+    expect(supported).not.toContain('[FALLBACK DE VISIÓN]');
+    expect(supported).toBe(omitted);
+  });
+
+  it('appends vision fallback block with exact tool names after shared prefix when supportsVision is false', async () => {
+    const baseline = await builder.buildSystem({ agent, team: [agent, worker], supportsVision: true });
+    const fallback = await builder.buildSystem({
+      agent,
+      team: [agent, worker],
+      supportsVision: false,
+      visionFallbackTools: ['mcp__browserlens__analyze_image', 'mcp__browserlens__compare_images'],
+    });
+    expect(fallback.startsWith(baseline)).toBe(true);
+    expect(fallback).toContain('[FALLBACK DE VISIÓN]');
+    expect(fallback).toContain('mcp__browserlens__analyze_image, mcp__browserlens__compare_images');
+    expect(fallback.indexOf('[FALLBACK DE VISIÓN]')).toBeGreaterThan(fallback.indexOf('[INSTRUCCIÓN DEL AGENTE]'));
+  });
 });
 
 describe('delegation progress summary', () => {

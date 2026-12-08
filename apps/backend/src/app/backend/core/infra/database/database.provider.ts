@@ -72,6 +72,12 @@ export const databaseProviders = [
         try {
           await sequelize.query('ALTER TABLE workspaces ADD COLUMN max_tokens_per_task INTEGER DEFAULT NULL;');
         } catch {}
+        try {
+          await sequelize.query('ALTER TABLE workspaces ADD COLUMN turn_idle_seconds INTEGER DEFAULT 120;');
+        } catch {}
+        try {
+          await sequelize.query('ALTER TABLE workspaces ADD COLUMN turn_max_seconds INTEGER DEFAULT 600;');
+        } catch {}
       } catch (error) {
         console.error('Unable to connect to the database:', error);
       }

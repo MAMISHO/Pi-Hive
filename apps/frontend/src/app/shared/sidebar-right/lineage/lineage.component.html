@@ -16,6 +16,7 @@
           <line *ngFor="let s of l.segments"
                 class="lifeline"
                 [class.waiting]="s.waiting"
+                [class.ephemeral-lifeline]="l.isEphemeral"
                 [attr.x1]="l.x" [attr.y1]="s.y1" [attr.x2]="l.x" [attr.y2]="s.y2"
                 [attr.stroke]="l.color" />
         </ng-container>
@@ -49,9 +50,28 @@
             <span class="ftag final" *ngIf="n.isFinal">final</span>
             <p-tag [value]="n.status" [severity]="severity(n.status)"></p-tag>
           </div>
-          <div class="task-route"><span [style.color]="agentColor(n.sender_agent_id)">{{ label(n.sender_agent_id) }}</span> → <span [style.color]="agentColor(n.receiver_agent_id)">{{ label(n.receiver_agent_id) }}</span></div>
-          @if (n.parent_task_id) { <div class="parent">parent: #{{ n.parent_task_id }} · {{ n.task_flow || 'direct' }}<ng-container *ngIf="n.isProgress && !isResolvedProgress(n.id!)"> (en curso)</ng-container><ng-container *ngIf="n.isFinal"> (resuelto)</ng-container></div> }
-          <div class="payload" [title]="fullText(n)">{{ preview(n.payload) }}</div>
+          <div class="task-route"><span [style.color]="agentColor(n.sender_agent_id)">{{ label(n.sender_agent_id) }}</span> → <span [style.color]="agentColor(n.receiver_agent_id)">{{ n.isEphemeralBatch ? 'Lote efímero' : label(n.receiver_agent_id) }}</span></div>
+          @if (n.isEphemeralBatch) {
+            <button type="button" class="batch-toggle" (click)="toggleBatch(n, $event)">
+              <span>⑂ Lote · {{ n.batchPassCount }}/{{ n.batchChildren?.length }} PASS</span>
+              @if (n.batchModelsSummary) { <span class="batch-models">{{ n.batchModelsSummary }}</span> }
+              <i class="pi" [class.pi-chevron-down]="isBatchExpanded(n)" [class.pi-chevron-right]="!isBatchExpanded(n)"></i>
+            </button>
+            @if (isBatchExpanded(n)) {
+              <div class="batch-children">
+                @for (child of n.batchChildren; track child.id) {
+                  <button type="button" class="batch-child" (click)="openAgentTrace(child.receiver_agent_id, $event)" title="Abrir traza del worker">
+                    <span class="bc-id">#{{ child.id }}</span>
+                    <span class="bc-name">{{ label(child.receiver_agent_id) }}</span>
+                    <span class="bc-status" [class.ok]="child.status==='COMPLETED'">{{ child.status }}</span>
+                  </button>
+                }
+              </div>
+            }
+          } @else {
+            @if (n.parent_task_id) { <div class="parent">parent: #{{ n.parent_task_id }} · {{ n.task_flow || 'direct' }}<ng-container *ngIf="n.isProgress && !isResolvedProgress(n.id!)"> (en curso)</ng-container><ng-container *ngIf="n.isFinal"> (resuelto)</ng-container></div> }
+            <div class="payload" [title]="fullText(n)">{{ preview(n.payload) }}</div>
+          }
         </div>
       } @empty {
         <div class="empty">No tasks yet</div>

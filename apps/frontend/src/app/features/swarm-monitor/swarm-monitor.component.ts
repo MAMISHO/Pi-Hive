@@ -17,6 +17,7 @@ import { PromptDraftService } from '../../core/services/prompt-draft.service';
 import { ITaskQueue } from '../../core/models/task.model';
 import { Subscription } from 'rxjs';
 import { effortFull, effortShort, normalizeEffort } from '../../core/utils/thinking-level.util';
+import { formatThinkingWithToolTraces, parseThinkingSegments, ThinkingSegment } from '../../core/utils/tool-trace-formatter.strategy';
 
 @Component({
   selector: 'app-swarm-monitor',
@@ -26,7 +27,20 @@ import { effortFull, effortShort, normalizeEffort } from '../../core/utils/think
     <div class="swarm-monitor" [class.prompt-expanded]="isPromptExpanded()">
       <section class="panel chat-panel">
         <div class="panel-header chat-header">
-          <h3 class="chat-title">Chat</h3>
+          <div class="chat-header-left">
+            @if (selectedAgent?.is_ephemeral) {
+              <button type="button" class="eph-back-btn" (click)="selectParentAgent()" [title]="'Volver a ' + parentAgentName()">
+                ← {{ parentAgentName() }}
+              </button>
+              <span class="eph-badge">EPHEMERAL</span>
+              @if (selectedModelShort()) {
+                <span class="eph-model-chip">{{ selectedModelShort() }}</span>
+              }
+              <span class="eph-status-pill" [class.live]="selectedAgent.status==='WORKING'">{{ selectedAgent.status || 'IDLE' }}</span>
+            } @else {
+              <h3 class="chat-title">Chat</h3>
+            }
+          </div>
           <span class="count">{{ chatEvents.length }}</span>
         </div>
         <div class="chat-history" #chatHistory (scroll)="onChatScroll($event)">
@@ -72,7 +86,27 @@ import { effortFull, effortShort, normalizeEffort } from '../../core/utils/think
                           @if (child.kind === 'thinking') {
                             <details class="collapsible-item thinking-details" open>
                               <summary>Razonamiento · {{ thinkingSummary(child.content) }}</summary>
-                              <pre class="ev-body thinking-body">{{ thinkingText(child.content) }}</pre>
+                              <div class="thinking-segments">
+                                @for (seg of thinkingSegments(child.content); track $index) {
+                                  @if (seg.kind === 'tool') {
+                                    <div class="inline-thinking-tool">
+                                      <div class="inline-thinking-tool-head">
+                                        <span class="tool-badge"><i class="pi pi-wrench"></i> {{ seg.toolName }}</span>
+                                        @if (seg.target) { <span class="tool-target">{{ seg.target }}</span> }
+                                        @if (seg.status) { <span class="tool-phase" [class.done]="seg.status==='completed'" [class.err]="seg.status==='failed'">{{ seg.status }}</span> }
+                                      </div>
+                                      @if (seg.detail) {
+                                        <details class="tool-details">
+                                          <summary>Ver código / argumentos</summary>
+                                          <pre class="ev-body tool-code-block">{{ seg.detail }}</pre>
+                                        </details>
+                                      }
+                                    </div>
+                                  } @else {
+                                    <pre class="ev-body thinking-body">{{ seg.text }}</pre>
+                                  }
+                                }
+                              </div>
                             </details>
                           } @else {
                             <div class="inline-title">{{ toolEventTitle(child) }}</div>
@@ -86,7 +120,27 @@ import { effortFull, effortShort, normalizeEffort } from '../../core/utils/think
               } @else if (ev.kind === 'thinking') {
                 <details class="collapsible-item thinking-details" open>
                   <summary>Razonamiento · {{ thinkingSummary(ev.content) }}</summary>
-                  <pre class="ev-body thinking-body">{{ thinkingText(ev.content) }}</pre>
+                  <div class="thinking-segments">
+                    @for (seg of thinkingSegments(ev.content); track $index) {
+                      @if (seg.kind === 'tool') {
+                        <div class="inline-thinking-tool">
+                          <div class="inline-thinking-tool-head">
+                            <span class="tool-badge"><i class="pi pi-wrench"></i> {{ seg.toolName }}</span>
+                            @if (seg.target) { <span class="tool-target">{{ seg.target }}</span> }
+                            @if (seg.status) { <span class="tool-phase" [class.done]="seg.status==='completed'" [class.err]="seg.status==='failed'">{{ seg.status }}</span> }
+                          </div>
+                          @if (seg.detail) {
+                            <details class="tool-details">
+                              <summary>Ver código / argumentos</summary>
+                              <pre class="ev-body tool-code-block">{{ seg.detail }}</pre>
+                            </details>
+                          }
+                        </div>
+                      } @else {
+                        <pre class="ev-body thinking-body">{{ seg.text }}</pre>
+                      }
+                    }
+                  </div>
                 </details>
               } @else if (ev.kind === 'tool_group' || ev.kind === 'tool_call' || ev.kind === 'tool_result') {
                 <div class="inline-event tool-event">
@@ -110,9 +164,9 @@ import { effortFull, effortShort, normalizeEffort } from '../../core/utils/think
                   }
                 </div>
               } @else if (ev.kind === 'request') {
-                <pre class="ev-body request-body" [title]="asText(ev.content)">{{ asText(ev.content) }}</pre>
+                <pre class="ev-body request-body">{{ asText(ev.content) }}</pre>
               } @else {
-                <pre class="ev-body" [title]="ev.content">{{ ev.content }}</pre>
+                <pre class="ev-body">{{ ev.content }}</pre>
               }
             </div>
           } @empty {
@@ -182,7 +236,14 @@ import { effortFull, effortShort, normalizeEffort } from '../../core/utils/think
     .panel { background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 12px; padding: 12px; }
     .chat-panel { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; padding: 14px 14px 10px; overflow: hidden; }
     .panel-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 8px; }
-    .chat-header { margin-bottom: 10px; flex: 0 0 auto; }
+    .chat-header { margin-bottom: 10px; flex: 0 0 auto; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .chat-header-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+    .eph-back-btn { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--border-color); background: rgba(255,255,255,0.04); color: var(--text-primary); font-size: 12px; font-weight: 500; cursor: pointer; transition: background var(--transition-fast), border-color var(--transition-fast); }
+    .eph-back-btn:hover { background: rgba(88,166,255,0.12); border-color: rgba(88,166,255,0.45); color: var(--accent-blue); }
+    .eph-badge { font-family: var(--font-mono); font-size: 10px; letter-spacing: .05em; padding: 1px 6px; border-radius: 4px; border: 1px dashed var(--accent-amber, #f59e0b); color: var(--accent-amber, #f59e0b); background: rgba(245,158,11,0.08); }
+    .eph-model-chip { font-family: var(--font-mono); font-size: 10.5px; padding: 1px 6px; border-radius: 4px; border: 1px dashed var(--border-color); color: var(--text-secondary); background: rgba(255,255,255,0.04); }
+    .eph-status-pill { font-family: var(--font-mono); font-size: 10px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border-color); color: var(--text-muted); }
+    .eph-status-pill.live { color: var(--accent-blue); border-color: rgba(88,166,255,0.45); background: rgba(88,166,255,0.08); }
     .chat-title { font-size: 13px; font-weight: 600; letter-spacing: .01em; color: var(--text-secondary); margin: 0; }
     .count { font-size: 11px; color: var(--text-muted); font-family: var(--font-mono); }
     .chat-history { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; scroll-behavior: smooth; padding: 2px 4px 8px 0; }
@@ -234,6 +295,18 @@ import { effortFull, effortShort, normalizeEffort } from '../../core/utils/think
     .inline-event { margin: 2px 0 0; }
     .inline-title { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); margin-bottom: 6px; }
     .chat-item.kind-thinking .inline-title { color: #c9a8ff; }
+    .thinking-segments { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+    .inline-thinking-tool { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-radius: 6px; border-left: 2px solid rgba(210,153,34,0.55); background: rgba(210,153,34,0.05); }
+    .inline-thinking-tool-head { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 8px; }
+    .tool-code-block { margin: 2px 0 0; padding: 6px 8px; border-radius: 4px; background: rgba(13,17,23,0.55); border: 1px solid var(--border-color); font-size: 11px; line-height: 1.45; color: #ffe6a3; max-height: 180px; overflow-y: auto; }
+    .inline-thinking-tool .tool-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: var(--radius-sm); background: var(--bg-tertiary); border: 1px solid var(--border-color); font-family: var(--font-mono); font-size: 11.5px; color: var(--accent-blue); word-break: break-word; }
+    .inline-thinking-tool .tool-phase { font-size: 10px; color: var(--text-muted); text-transform: uppercase; flex-shrink: 0; margin-left: auto; }
+    .inline-thinking-tool .tool-phase.done { color: var(--accent-green); }
+    .inline-thinking-tool .tool-phase.err { color: var(--accent-red); }
+    .inline-thinking-tool .tool-target { font-family: var(--font-mono); font-size: 11px; color: var(--text-secondary); white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; flex: 1 1 200px; min-width: 0; line-height: 1.4; }
+    .inline-thinking-tool .tool-details { margin-top: 2px; }
+    .inline-thinking-tool .tool-details summary { font-size: 11px; color: var(--text-muted); cursor: pointer; user-select: none; }
+    .inline-thinking-tool .tool-details summary:hover { color: var(--text-primary); }
     .chat-item.kind-tool .inline-title { color: #d29922; }
     .tool-body { color: #ffe6a3; font-size: 12px; line-height: 1.55; }
 
@@ -824,25 +897,30 @@ export class SwarmMonitorComponent implements OnInit, OnDestroy, AfterViewInit {
   }
 
   private cleanThinkingRaw(raw: string): string {
-    const text = String(raw || '').replace(/\r\n/g, '\n');
-    const lines = text.split('\n');
-    const isToolTrace = (l: string) => /^\s*\[Antigravity tool(?:\s+update)?:\s*[^\]]+\]\s*$/i.test(l);
-    const readable = lines.filter(l => !isToolTrace(l)).join('\n').replace(/\n{3,}/g, '\n\n').trim();
-    if (readable) return readable;
-    // Fallback: format tool-trace-only thinking cleanly instead of raw brackets
-    const formatted = lines
-      .map(l => l.trim())
-      .filter(Boolean)
-      .map(l => {
-        const mTool = l.match(/^\[Antigravity tool:\s*(.+?)\s*(?:—|-)\s*(.+?)\]$/i);
-        if (mTool) return `⚙ ${mTool[1]} (${mTool[2]})`;
-        const mUpd = l.match(/^\[Antigravity tool update:\s*(.+?)\s*(?:—|-)\s*(.+?)\]$/i);
-        if (mUpd) return `• tool ${mUpd[2]}`;
-        return l;
-      })
-      .join('\n')
-      .trim();
-    return formatted || '(sin texto de razonamiento)';
+    return formatThinkingWithToolTraces(raw) || '(sin texto de razonamiento)';
+  }
+  parentAgentName(): string {
+    const pid = this.selectedAgent?.parent_agent_id;
+    if (!pid) return 'Padre';
+    return pid.length > 18 ? pid.slice(0, 16) + '…' : pid;
+  }
+  selectedModelShort(): string {
+    const m = this.selectedAgent?.task_state?.model;
+    return m ? String(m).split('/').pop()?.replace(/-preview$|-latest$/i, '') || '' : '';
+  }
+  selectParentAgent(): void {
+    const pid = this.selectedAgent?.parent_agent_id;
+    const wsId = this.workspaceService.active?.id;
+    if (!pid || !wsId) return;
+    this.agentService.getByWorkspace(wsId).subscribe((ags) => {
+      const parent = (ags || []).find(a => a.id === pid);
+      if (parent) this.selection.select(parent);
+    });
+  }
+  thinkingSegments(c: any): ThinkingSegment[] {
+    const o = (c && typeof c === 'object') ? c : this.tryParse(c);
+    const raw = (o && typeof o === 'object') ? (o.text || o.summary || '') : String(c || '');
+    return parseThinkingSegments(raw);
   }
   thinkingSummary(c: any): string {
     const clean = this.thinkingText(c).replace(/\s+/g, ' ').trim();

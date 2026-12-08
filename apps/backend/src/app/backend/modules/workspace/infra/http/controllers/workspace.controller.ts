@@ -53,7 +53,7 @@ export class WorkspaceController {
   }
 
   @Post()
-  async create(@Body() body: { name: string; path: string; hitl_enabled?: boolean; workspace_prompt?: string | null; memory_enabled?: boolean | null; token_limit_enabled?: boolean | null; max_tokens_per_task?: number | null }): Promise<any> {
+  async create(@Body() body: { name: string; path: string; hitl_enabled?: boolean; workspace_prompt?: string | null; memory_enabled?: boolean | null; token_limit_enabled?: boolean | null; max_tokens_per_task?: number | null; turn_idle_seconds?: number | null; turn_max_seconds?: number | null }): Promise<any> {
     await this.deactivateAll();
     const memStatus = this.memory ? await this.memory.getSanitizedStatus() : null;
     const hasExplicit = body && Object.prototype.hasOwnProperty.call(body, 'memory_enabled') && body.memory_enabled !== null && body.memory_enabled !== undefined;
@@ -68,6 +68,8 @@ export class WorkspaceController {
       workspace_prompt: body.workspace_prompt ?? null,
       token_limit_enabled: body.token_limit_enabled != null ? (body.token_limit_enabled === true) : null,
       max_tokens_per_task: body.max_tokens_per_task != null ? Number(body.max_tokens_per_task) : null,
+      turn_idle_seconds: body.turn_idle_seconds != null ? Number(body.turn_idle_seconds) : null,
+      turn_max_seconds: body.turn_max_seconds != null ? Number(body.turn_max_seconds) : null,
       memory_enabled: memoryEnabled,
     } as any);
     return this.withMemoryState(created);
