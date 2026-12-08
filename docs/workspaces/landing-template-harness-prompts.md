@@ -327,7 +327,9 @@ VISUAL Y REVISIÓN HUMANA
 - Antes de solicitar revisión, completa gates y preparación de evidencia,
   despliega/recarga la variante actual, abre las vistas requeridas y verifica
   hashes servidos frente al disco. Registra URLs, capturas y evento/notificación
-  de revisión mediante el mecanismo disponible.
+  de revisión mediante el mecanismo disponible. En los briefs y auditorías UX/UI
+  exige evidencia multi-resolución en 390×844, 768×1024, 1280×800, 1440×900,
+  1920×1080 y 2560×1440.
 - En migración, compara el canvas de Core con la extensión aprobada usando el
   gate/herramienta del pipeline. No declares listo basándote solo en el bundle.
 - Detente para el usuario únicamente en los stops humanos definidos o una
@@ -366,6 +368,18 @@ ALCANCE
 - Trabaja solo en los archivos y stage autorizados por el brief. Conserva
   tipografía, paleta, jerarquía, grid, espaciado, iconografía y responsive del
   template curado salvo que haya evidencia y el brief indique una mejora.
+- Jerarquía tipográfica estricta: NUNCA agrupes `h1, h2, h3` ni
+  `[data-slot*="Title"]` bajo una misma regla `font-size: ... !important`. Cada
+  nivel (`h1 > h2 > h3 > h4`) y contexto (hero vs sección vs tarjeta de grid)
+  debe mantener su escala proporcional.
+- Sin `hyphens: auto !important` global: no fuerces partición silábica en
+  títulos de tarjetas/grids; usa `overflow-wrap: break-word` solo como
+  salvaguarda.
+- Coherencia de unidades con `html { font-size }` escalable: si el template base
+  escala `html { font-size }` en breakpoints grandes (`> 1680px`, p. ej.
+  `12pt → 16pt`), los contenedores de sección/grid deben usar `max-width` en
+  `rem` (o `min(92vw, 75rem)`) y NO `max-width: <N>px !important` fijo, para
+  evitar que el padding en `rem` encoja las tarjetas al subir la resolución.
 - Usa la skill de diseño disponible en la sesión cuando corresponda.
 - Usa Playwright/browser u otra herramienta visual nativa disponible. Si no hay
   navegador, realiza las comprobaciones estáticas posibles y declara claramente
@@ -376,7 +390,11 @@ ALCANCE
   destino, controles distinguibles y responsive sin overflow.
 
 VERIFICACIÓN Y ENTREGA
-- Verifica desktop y móvil en los viewports indicados por la guía o el brief.
+- Verifica todas las resoluciones modernas clave (`390×844`, `768×1024`,
+  `1280×800`, `1440×900`, `1920×1080`, `2560×1440`), además de los viewports
+  indicados por la guía o el brief. Comprueba explícitamente que al pasar de
+  `1280px` a `1920px` las tarjetas no se compriman ni los `h3` salten a 4+
+  líneas.
 - Comprueba que los cambios corresponden a los gates/hallazgos y que no rompen
   componentes ya aprobados. Entrega archivos, resumen antes/después, capturas o
   evidencia disponible, comandos y limitaciones.
