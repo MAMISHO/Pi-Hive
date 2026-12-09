@@ -1992,6 +1992,7 @@ export class AgentRunnerService implements OnModuleInit {
         role: (agent as any).role,
         profile: (agent as any).profile,
         toolCallsTotal,
+        delegatedThisRun,
         finalText: text,
         alreadyNudged: phantomDelegationNudged,
       };

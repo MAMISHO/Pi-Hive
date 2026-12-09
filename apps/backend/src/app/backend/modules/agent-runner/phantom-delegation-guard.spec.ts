@@ -96,4 +96,25 @@ describe('isPhantomActionNarration', () => {
       }),
     ).toBe(false);
   });
+
+  it('nudges CHIEF with toolCallsTotal > 0 and delegatedThisRun = false when narrating future intent', () => {
+    expect(
+      isPhantomActionNarration({
+        role: 'CHIEF',
+        toolCallsTotal: 1,
+        delegatedThisRun: false,
+        finalText: 'Voy a iniciar la migración del template miniport-h5u. Primero necesito verificar el estado actual del workspace y...',
+        alreadyNudged: false,
+      }),
+    ).toBe(true);
+    expect(
+      isPhantomActionNarration({
+        role: 'CHIEF',
+        toolCallsTotal: 1,
+        delegatedThisRun: true,
+        finalText: 'Voy a iniciar la migración del template miniport-h5u.',
+        alreadyNudged: false,
+      }),
+    ).toBe(false);
+  });
 });
