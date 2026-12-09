@@ -116,10 +116,11 @@ function parseStructuredTool(rawTool: string): { toolName: string; target?: stri
   return { toolName: rawTool };
 }
 
-export function parseThinkingSegments(raw: string): ThinkingSegment[] {
+export function parseThinkingSegments(raw: string, opts?: { finalized?: boolean }): ThinkingSegment[] {
   const lines = String(raw || '').replace(/\r\n/g, '\n').split('\n');
   const segments: ThinkingSegment[] = [];
   let thoughtBuf: string[] = [];
+  const isActive = (s?: string) => /^(pending|in_progress|running)$/i.test(String(s || '').trim());
 
   const flushThought = () => {
     const text = thoughtBuf.join('\n').replace(/\n{3,}/g, '\n\n').trim();
@@ -134,19 +135,51 @@ export function parseThinkingSegments(raw: string): ThinkingSegment[] {
     const m = t.match(/^\[(Cmd|Antigravity) tool(\s+update)?:\s*(.+?)(?:\s+—\s+([^\]]+))?\]$/i);
     if (m) {
       flushThought();
+      const isUpdate = !!m[2];
       const parsed = parseStructuredTool(m[3].trim());
+      const newStatus = m[4]?.trim();
+
+      if (isUpdate && newStatus) {
+        // Update the most recent active tool segment instead of leaving it stuck in pending
+        for (let i = segments.length - 1; i >= 0; i--) {
+          if (segments[i].kind === 'tool' && isActive(segments[i].status)) {
+            segments[i].status = newStatus;
+            if (parsed.detail && !segments[i].detail) segments[i].detail = parsed.detail;
+            break;
+          }
+        }
+        continue;
+      }
+
+      // If a new tool starts after an earlier active one, mark the earlier one completed
+      if (!isUpdate) {
+        for (let i = segments.length - 1; i >= 0; i--) {
+          if (segments[i].kind === 'tool' && isActive(segments[i].status)) {
+            segments[i].status = 'completed';
+          }
+        }
+      }
+
       segments.push({
         kind: 'tool',
-        isUpdate: !!m[2],
+        isUpdate,
         toolName: parsed.toolName,
         target: parsed.target,
         detail: parsed.detail,
-        status: m[4]?.trim(),
+        status: newStatus,
       });
     } else {
       thoughtBuf.push(l);
     }
   }
   flushThought();
+
+  if (opts?.finalized) {
+    for (const seg of segments) {
+      if (seg.kind === 'tool' && isActive(seg.status)) {
+        seg.status = 'completed';
+      }
+    }
+  }
   return segments;
 }

@@ -53,13 +53,13 @@ import { Subscription } from 'rxjs';
               <div class="log-entry thinking" [class.collapsed]="thinkingCollapsed">
                 <div class="entry-label think" style="cursor:pointer" (click)="thinkingCollapsed = !thinkingCollapsed">{{ thinkingCollapsed ? '▸' : '▾' }} thinking</div>
                 <div class="thinking-segments">
-                  @for (seg of thinkingSegments(e.text); track $index) {
+                  @for (seg of thinkingSegments(e.text, $index < log.length - 1 || !isStreamActive(activeStreamAgentId())); track $index) {
                     @if (seg.kind === 'tool') {
                       <div class="log-entry tool inline-thinking-tool">
                         <div class="tool-head">
-                          <span class="tool-badge"><i class="pi pi-wrench"></i> {{ seg.toolName }}</span>
+                          <span class="tool-badge"><i class="pi" [class.pi-spin]="isToolActive(seg.status)" [class.pi-spinner]="isToolActive(seg.status)" [class.pi-wrench]="!isToolActive(seg.status)"></i> {{ seg.toolName }}</span>
                           @if (seg.target) { <span class="tool-target">{{ seg.target }}</span> }
-                          @if (seg.status) { <span class="tool-phase" [class.done]="seg.status==='completed'" [class.err]="seg.status==='failed'">{{ seg.status }}</span> }
+                          @if (seg.status) { <span class="tool-phase" [class.active]="isToolActive(seg.status)" [class.done]="seg.status==='completed'" [class.err]="seg.status==='failed'">{{ seg.status }}</span> }
                         </div>
                         @if (seg.detail) {
                           <details class="tool-details">
@@ -135,6 +135,7 @@ import { Subscription } from 'rxjs';
     .thinking-segments { display: flex; flex-direction: column; gap: 6px; }
     .inline-thinking-tool { margin: 2px 0; }
     .tool-target { font-family: var(--font-mono); font-size: 11px; color: var(--text-secondary); white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; flex: 1 1 200px; min-width: 0; line-height: 1.4; }
+    .tool-phase.active { color: var(--accent-amber, #f59e0b); font-weight: 600; }
     .tool-phase.done { color: var(--accent-green); }
     .tool-phase.err { color: var(--accent-red); }
     .tool-details { margin-top: 4px; }
@@ -212,9 +213,12 @@ export class LiveConsoleComponent implements OnInit, OnDestroy {
       return this.compactVal(args, 400) + summary;
     }
   }
-  thinkingSegments(v: any): ThinkingSegment[] {
+  isToolActive(status?: string): boolean {
+    return /^(pending|in_progress|running)$/i.test(String(status || '').trim());
+  }
+  thinkingSegments(v: any, finalized = false): ThinkingSegment[] {
     const raw = typeof v === 'string' ? v : this.compactVal(v, 16000);
-    return parseThinkingSegments(raw);
+    return parseThinkingSegments(raw, { finalized });
   }
   formatThinking(v: any): string {
     const raw = typeof v === 'string' ? v : this.compactVal(v, 16000);

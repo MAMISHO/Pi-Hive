@@ -34,6 +34,7 @@ import { spawnEphemeralWorker, ephemeralFanInCoordinator, type ThinkingLevel } f
 import { normalizeToolList, shouldEnforceAcpIsolation } from './tool-normalization.js';
 import { buildPassiveInspectionRecoveryNudge, buildPrematureClosureNudge, evaluatePrematureRootClosure } from './turn-recovery-guards.js';
 import { isPhantomDelegationNarration, isPhantomActionNarration } from './phantom-delegation-guard.js';
+import { buildSessionContinuityPrefix } from './session-continuity.js';
 import { taskEventEmitter } from '../task-queue/infra/persistence/sequalize/entities/task-queue.schema.js';
 import { AgentStatus } from '../agent/domain/models/agent-status.enum.js';
 import { AgentSessionHistoryEntity } from '../session-history/infra/persistence/sequalize/entities/agent-session-history.schema.js';
@@ -1149,6 +1150,29 @@ export class AgentRunnerService implements OnModuleInit {
             promptText = `${activeRootGoalBlock}\n\n${promptText}`;
           }
         }
+      }
+      if (!isResumed) {
+        try {
+          const allAgentTasks = await taskQueueRepository.findByReceiver(agent.id).catch(() => []);
+          const recentTasks = (allAgentTasks || [])
+            .filter((t: any) => t && t.id !== task.id && (t.status === 'HOLD' || t.status === 'COMPLETED' || t.status === 'FAILED'))
+            .sort((a: any, b: any) => Number(b.id) - Number(a.id))
+            .slice(0, 10);
+          const lastHist = await AgentSessionHistoryEntity.findOne({
+            where: { agent_id: agent.id } as any,
+            order: [['id', 'DESC']],
+          }).catch(() => null);
+          const sessionSummary = (lastHist as any)?.summary ? String((lastHist as any).summary) : null;
+          const continuityPrefix = buildSessionContinuityPrefix({
+            isFreshSession: true,
+            currentPrompt: String(task.payload || ''),
+            recentTasks,
+            sessionSummary,
+          });
+          if (continuityPrefix) {
+            promptText = `${continuityPrefix}${promptText}`;
+          }
+        } catch {}
       }
       const promptSections = {
         system: String(systemPrompt || ''),

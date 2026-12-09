@@ -91,9 +91,9 @@ import { formatThinkingWithToolTraces, parseThinkingSegments, ThinkingSegment } 
                                   @if (seg.kind === 'tool') {
                                     <div class="inline-thinking-tool">
                                       <div class="inline-thinking-tool-head">
-                                        <span class="tool-badge"><i class="pi pi-wrench"></i> {{ seg.toolName }}</span>
+                                        <span class="tool-badge"><i class="pi" [class.pi-spin]="isToolActive(seg.status)" [class.pi-spinner]="isToolActive(seg.status)" [class.pi-wrench]="!isToolActive(seg.status)"></i> {{ seg.toolName }}</span>
                                         @if (seg.target) { <span class="tool-target">{{ seg.target }}</span> }
-                                        @if (seg.status) { <span class="tool-phase" [class.done]="seg.status==='completed'" [class.err]="seg.status==='failed'">{{ seg.status }}</span> }
+                                        @if (seg.status) { <span class="tool-phase" [class.active]="isToolActive(seg.status)" [class.done]="seg.status==='completed'" [class.err]="seg.status==='failed'">{{ seg.status }}</span> }
                                       </div>
                                       @if (seg.detail) {
                                         <details class="tool-details">
@@ -125,9 +125,9 @@ import { formatThinkingWithToolTraces, parseThinkingSegments, ThinkingSegment } 
                       @if (seg.kind === 'tool') {
                         <div class="inline-thinking-tool">
                           <div class="inline-thinking-tool-head">
-                            <span class="tool-badge"><i class="pi pi-wrench"></i> {{ seg.toolName }}</span>
+                            <span class="tool-badge"><i class="pi" [class.pi-spin]="isToolActive(seg.status)" [class.pi-spinner]="isToolActive(seg.status)" [class.pi-wrench]="!isToolActive(seg.status)"></i> {{ seg.toolName }}</span>
                             @if (seg.target) { <span class="tool-target">{{ seg.target }}</span> }
-                            @if (seg.status) { <span class="tool-phase" [class.done]="seg.status==='completed'" [class.err]="seg.status==='failed'">{{ seg.status }}</span> }
+                            @if (seg.status) { <span class="tool-phase" [class.active]="isToolActive(seg.status)" [class.done]="seg.status==='completed'" [class.err]="seg.status==='failed'">{{ seg.status }}</span> }
                           </div>
                           @if (seg.detail) {
                             <details class="tool-details">
@@ -301,6 +301,7 @@ import { formatThinkingWithToolTraces, parseThinkingSegments, ThinkingSegment } 
     .tool-code-block { margin: 2px 0 0; padding: 6px 8px; border-radius: 4px; background: rgba(13,17,23,0.55); border: 1px solid var(--border-color); font-size: 11px; line-height: 1.45; color: #ffe6a3; max-height: 180px; overflow-y: auto; }
     .inline-thinking-tool .tool-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: var(--radius-sm); background: var(--bg-tertiary); border: 1px solid var(--border-color); font-family: var(--font-mono); font-size: 11.5px; color: var(--accent-blue); word-break: break-word; }
     .inline-thinking-tool .tool-phase { font-size: 10px; color: var(--text-muted); text-transform: uppercase; flex-shrink: 0; margin-left: auto; }
+    .inline-thinking-tool .tool-phase.active { color: var(--accent-amber, #f59e0b); font-weight: 600; }
     .inline-thinking-tool .tool-phase.done { color: var(--accent-green); }
     .inline-thinking-tool .tool-phase.err { color: var(--accent-red); }
     .inline-thinking-tool .tool-target { font-family: var(--font-mono); font-size: 11px; color: var(--text-secondary); white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; flex: 1 1 200px; min-width: 0; line-height: 1.4; }
@@ -917,10 +918,13 @@ export class SwarmMonitorComponent implements OnInit, OnDestroy, AfterViewInit {
       if (parent) this.selection.select(parent);
     });
   }
+  isToolActive(status?: string): boolean {
+    return /^(pending|in_progress|running)$/i.test(String(status || '').trim());
+  }
   thinkingSegments(c: any): ThinkingSegment[] {
     const o = (c && typeof c === 'object') ? c : this.tryParse(c);
     const raw = (o && typeof o === 'object') ? (o.text || o.summary || '') : String(c || '');
-    return parseThinkingSegments(raw);
+    return parseThinkingSegments(raw, { finalized: true });
   }
   thinkingSummary(c: any): string {
     const clean = this.thinkingText(c).replace(/\s+/g, ' ').trim();
