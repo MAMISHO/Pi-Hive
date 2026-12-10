@@ -131,7 +131,10 @@ export class PromptBuilderService {
     }
 
     const isEphemeral = !!(agent as any).is_ephemeral;
+    const hasDefinedTools = this.hasDefinedAllowedTools(agent);
     const allowedTools = this.parseAgentAllowedTools(agent);
+    const allowsShellTool = !hasDefinedTools || allowedTools.some((t) => t === 'bash' || t === 'shell' || t === 'shell_command');
+    const hasReadFsTools = !hasDefinedTools || allowedTools.some((t) => t === 'read' || t === 'grep' || t === 'find' || t === 'ls');
     const shouldInjectEphemeralPolicy =
       !isEphemeral &&
       (agent.role === 'WORKER' || allowedTools.includes('spawn_ephemeral_worker'));
@@ -152,9 +155,14 @@ export class PromptBuilderService {
       }
     }
 
-    const wsPrompt = (workspace as any)?.workspace_prompt?.trim()
+    const rawWsPrompt = (workspace as any)?.workspace_prompt?.trim()
       ? `\n[INSTRUCCIONES DEL WORKSPACE]\n${String((workspace as any).workspace_prompt).trim()}`
       : '';
+    const effectiveSystemPrompt = allowsShellTool ? systemPrompt : this.stripShellBatchingGuidance(systemPrompt);
+    const wsPrompt = allowsShellTool ? rawWsPrompt : this.stripShellBatchingGuidance(rawWsPrompt);
+    if (!allowsShellTool && ephemeralPolicyBlock) {
+      ephemeralPolicyBlock = this.stripShellBatchingGuidance(ephemeralPolicyBlock);
+    }
 
     // Single canonical team section (avoid duplicating roster inside role templates/custom prompts)
     const equipoBlock = contextMode !== 'minimal'
@@ -207,13 +215,24 @@ export class PromptBuilderService {
           .replace(/\{\{WRITE_NOTE\}\}/g, writeNote)
           .replace(/\{\{EXPOSED_TOOLS\}\}/g, exposedTools)}`;
       }
+      const memoryFirstRule = allowsShellTool
+        ? `- MEMORY-FIRST OBLIGATORIO: antes de ejecutar múltiples \`read\`, \`grep\`, \`find\` o \`bash\` exploratorios, haz 1 consulta con \`${queryName}\` (o ${focusedTools}) para recuperar rutas, contratos o decisiones ya conocidas del proyecto/tarea.`
+        : hasReadFsTools
+          ? `- MEMORY-FIRST OBLIGATORIO: antes de ejecutar múltiples \`read\`, \`grep\` o \`find\` exploratorios, haz 1 consulta con \`${queryName}\` (o ${focusedTools}) para recuperar rutas, contratos o decisiones ya conocidas del proyecto/tarea.`
+          : `- MEMORY-FIRST OBLIGATORIO: antes de delegar o resolver dudas de arquitectura/contratos, haz 1 consulta con \`${queryName}\` (o ${focusedTools}) para recuperar rutas, contratos o decisiones ya conocidas del proyecto/tarea.`;
       const swarmMemoryProtocol = [
         '\n[PROTOCOLO DE MEMORIA INTELIGENTE DEL ENJAMBRE (NEXO-PALACE)]',
-        `- MEMORY-FIRST OBLIGATORIO: antes de ejecutar múltiples \`read\`, \`grep\`, \`find\` o \`bash\` exploratorios, haz 1 consulta con \`${queryName}\` (o ${focusedTools}) para recuperar rutas, contratos o decisiones ya conocidas del proyecto/tarea.`,
+        memoryFirstRule,
+        hasReadFsTools
+          ? '- BATCHING OBLIGATORIO: agrupa múltiples lecturas (`read`) en paralelo en un mismo turno o usa 1 comando compuesto; NUNCA leas archivos en llamadas secuenciales de 100-150 líneas una por turno.'
+          : '',
+        allowsShellTool
+          ? '- CERO SCRIPTS AD-HOC: PROHIBIDO escribir scripts inline (`python3 -c`, `node -e`) para inspeccionar JSON/HTML o calcular hashes; usa `read` (en paralelo) o los comandos deterministas del proyecto/harness.'
+          : '',
         recordDecisionTool
           ? `- HANDOFF COMPACTO ENTRE AGENTES: al completar una etapa o resolver un bloqueo importante, guarda 1 decisión breve con \`${recordDecisionTool}\` (incluyendo rutas clave, artefactos y estado PASS/FAIL) para que el siguiente agente arranque con contexto sin re-explorar.`
           : '- HANDOFF COMPACTO ENTRE AGENTES: si dispones de `memory_record_decision`, registra 1 decisión breve al cerrar tu etapa (rutas clave, artefactos y estado) para evitar re-exploraciones del siguiente agente.',
-      ].join('\n');
+      ].filter(Boolean).join('\n');
       memoryBlock = `${memoryBlock}${swarmMemoryProtocol}`;
     }
 
@@ -237,7 +256,7 @@ export class PromptBuilderService {
     // blocks shared by the most agents go first and must stay byte-identical;
     // agent-specific content (identity, additional instruction) goes LAST.
     return this.renderTemplateVars([
-      systemPrompt.trim(),                                   // all agents
+      effectiveSystemPrompt.trim(),                          // all agents
       wsPrompt,                                              // all agents of the workspace
       `\n[RESPONSABILIDADES DEL WORKSPACE]\n${bindings}`,    // all agents of the workspace
       '',
@@ -324,6 +343,58 @@ export class PromptBuilderService {
     const callbackDelta = flow !== 'direct' ? `${delegationNote}${hasPlan ? planNote : callbackPlanningNote}` : '';
     const directDelta = flow === 'direct' ? `${deliveryNote}${!routine ? `${planningNote}${asyncNote}${turnNote}${hasPlan ? planNote : ''}` : ''}` : '';
     return `[PI-HIVE]${senderLine}${originLine}${meta}${callbackDelta}${directDelta}${originHint}\n---\n${taskPayload}`;
+  }
+
+  private hasDefinedAllowedTools(agent: IAgent): boolean {
+    const raw = (agent as any)?.allowed_tools;
+    if (Array.isArray(raw)) return true;
+    if (typeof raw === 'string') {
+      try {
+        return Array.isArray(JSON.parse(raw));
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  private isShellBatchingOrExplorationRule(line: string): boolean {
+    const trimmed = line.trim();
+    if (!trimmed) return false;
+    const mentionsShellTool = /(?:`(?:bash|shell)`|\b(?:bash|shell)\b)/i.test(trimmed);
+    if (!mentionsShellTool) return false;
+    if (/\bbatch(?:ing)?\b/i.test(trimmed)) return true;
+    if (/1\s*[-–]\s*2\s*(?:comandos?|llamadas?|commands?|calls?)?\s*(?:de\s+)?[`'"]?(?:bash|shell)[`'"]?/i.test(trimmed)) return true;
+    if (/(?:comando|llamada|command|call)s?\s*[`'"]?(?:bash|shell)[`'"]?\s*(?:compuest|individual|en\s+bloque|en\s+1\s+sola)/i.test(trimmed)) return true;
+    if (/(?:1\s+sol[oa]\s+(?:comando|llamada)\s*[`'"]?(?:bash|shell)[`'"]?|(?:llamadas?|comandos?)\s*[`'"]?(?:bash|shell)[`'"]?\s+individuales)/i.test(trimmed)) return true;
+    if (/(?:explor\w*|inspecci[óo]n|leer|lecturas?)\b[^.\n]*\b(?:con|via|vía|en|por|mediante)\s+[`'"]?(?:bash|shell)[`'"]?/i.test(trimmed)) return true;
+    if (/[`'"]?(?:bash|shell)[`'"]?\s+(?:exploratori[oa]s?|para\s+explorar|para\s+inspecci[óo]n)/i.test(trimmed)) return true;
+    return false;
+  }
+
+  private stripShellBatchingGuidance(text: string): string {
+    if (!text) return text;
+    const lines = text.split('\n');
+    const kept: string[] = [];
+    let omittedHeadingIndent: number | null = null;
+    for (const line of lines) {
+      const indent = line.search(/\S/);
+      if (omittedHeadingIndent !== null && indent >= 0 && indent <= omittedHeadingIndent) {
+        omittedHeadingIndent = null;
+      }
+      if (this.isShellBatchingOrExplorationRule(line)) {
+        if (indent >= 0 && (/^\s*(?:\d+\.|#{1,6})\s/.test(line) || /:\s*$/.test(line))) {
+          omittedHeadingIndent = indent;
+        }
+        continue;
+      }
+      if (omittedHeadingIndent !== null && indent > omittedHeadingIndent) {
+        kept.push(line.trimStart());
+        continue;
+      }
+      kept.push(line);
+    }
+    return kept.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd();
   }
 
   private parseAgentAllowedTools(agent: IAgent): string[] {

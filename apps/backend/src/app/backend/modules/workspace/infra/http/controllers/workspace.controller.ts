@@ -134,12 +134,17 @@ export class WorkspaceController {
     // Clear task lineage/queue for the whole workspace and notify UI immediately
     await TaskQueueEntity.destroy({ where: { workspace_id: id } as any }).catch(() => {});
     try { agentEventEmitter.emit('tasks:cleared', { workspaceId: id }); } catch {}
-    const sorted = [...agents].sort((a: any, b: any) => (a.get('role') === 'CHIEF' ? 0 : 1) - (b.get('role') === 'CHIEF' ? 0 : 1) || String(a.get('nickname')||a.get('id')).localeCompare(String(b.get('nickname')||b.get('id'))));
+    const ephemeralAgents = (agents as any[]).filter(a => Boolean(a.get('is_ephemeral')));
+    const persistentAgents = (agents as any[]).filter(a => !Boolean(a.get('is_ephemeral')));
+    if (ephemeralAgents.length) {
+      await AgentEntity.destroy({ where: { workspace_id: id, is_ephemeral: true } as any }).catch(() => {});
+    }
+    const sorted = [...persistentAgents].sort((a: any, b: any) => (a.get('role') === 'CHIEF' ? 0 : 1) - (b.get('role') === 'CHIEF' ? 0 : 1) || String(a.get('nickname')||a.get('id')).localeCompare(String(b.get('nickname')||b.get('id'))));
     for (const a of sorted) {
       agentEventEmitter.emit('agent:session:clear', a.get('id'));
       await AgentSessionHistoryEntity.create({ workspace_id: id, agent_id: a.get('id'), session_id: a.get('current_session_id'), event_type: 'WORKSPACE_RESET', summary: 'Workspace clear-all sessions', details: null, created_at: new Date() } as any).catch(()=>{});
     }
-    return { ok: true, cleared: sorted.length };
+    return { ok: true, cleared: sorted.length, ephemeralRemoved: ephemeralAgents.length };
   }
 
   @Put(':id/usage/reset')

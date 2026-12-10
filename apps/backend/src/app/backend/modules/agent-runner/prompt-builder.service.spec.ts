@@ -295,6 +295,68 @@ describe('PromptBuilderService migration prompt layers', () => {
     expect(fallback).toContain('mcp__browserlens__analyze_image, mcp__browserlens__compare_images');
     expect(fallback.indexOf('[FALLBACK DE VISIÓN]')).toBeGreaterThan(fallback.indexOf('[INSTRUCCIÓN DEL AGENTE]'));
   });
+
+  it('omits bash batching and bash exploration rules when allowed_tools is defined without bash or shell', async () => {
+    const wsWithBashRules = {
+      id: 'ws',
+      name: 'pipeline',
+      path: '/tmp/pipeline',
+      workspace_prompt: [
+        '1. **Exclusividad**:',
+        '   - No paralelicen ediciones.',
+        '2. **Batching de inspección en 1–2 comandos `bash` (Evitar coste cuadrático)**:',
+        '   - PROHIBIDO hacer 10–15 llamadas `bash` individuales para explorar (`ls`, luego `cat`).',
+        '   - Agrupa lecturas y comprobaciones relacionadas en **1 solo comando `bash` compuesto**.',
+        '   - PROHIBIDO re-explorar rutas fuera del `stageDir` asignado.',
+      ].join('\n'),
+    };
+    const customBuilder = new PromptBuilderService(
+      { get: async () => wsWithBashRules as any } as any,
+      {
+        systemDefaultContent: '[BASE]\n- Explora el código con bash en 1-2 comandos.',
+        chiefDefaultContent: '[CHIEF] rule',
+        memoryExplorationContent: '[MEM] usa {{QUERY_TOOL}}.',
+        ephemeralDelegationPolicyContent: '[EPHEMERAL_POLICY]',
+        ephemeralExecutionDisciplineContent: '[EPHEMERAL_DISCIPLINE]',
+        memoryBackedDelegationContent: '',
+        branchCallbackContinuityContent: '',
+        renderChief: (content: string) => content,
+        renderWorkerCoordination: () => '[ROLE] rule',
+      } as any,
+    );
+    jest.spyOn((customBuilder as any), 'resolveSystemPrompt').mockResolvedValue('[BASE]\n- Explora el código con bash en 1-2 comandos.');
+
+    const noBashPrompt = await customBuilder.buildSystem({
+      agent: { ...agent, allowed_tools: ['delegate_task', 'plan_delegation', 'spawn_ephemeral_worker'] },
+      team: [agent, worker],
+      memoryEffective: true,
+      memoryToolNames: ['mcp__nexo_palace__memory_query'],
+    });
+    expect(noBashPrompt).not.toContain('Batching de inspección');
+    expect(noBashPrompt).not.toContain('llamadas `bash` individuales');
+    expect(noBashPrompt).not.toContain('comando `bash` compuesto');
+    expect(noBashPrompt).not.toContain('Explora el código con bash');
+    expect(noBashPrompt).not.toContain('`bash` exploratorios');
+    expect(noBashPrompt).toContain('PROHIBIDO re-explorar rutas fuera del `stageDir` asignado.');
+
+    const withBashPrompt = await customBuilder.buildSystem({
+      agent: { ...worker, allowed_tools: ['bash', 'read'] },
+      team: [agent, worker],
+      memoryEffective: true,
+      memoryToolNames: ['mcp__nexo_palace__memory_query'],
+    });
+    expect(withBashPrompt).toContain('Batching de inspección en 1–2 comandos `bash`');
+    expect(withBashPrompt).toContain('1 solo comando `bash` compuesto');
+    expect(withBashPrompt).toContain('`bash` exploratorios');
+
+    const withNullToolsPrompt = await customBuilder.buildSystem({
+      agent: { ...worker, allowed_tools: null },
+      team: [agent, worker],
+      memoryEffective: true,
+      memoryToolNames: ['mcp__nexo_palace__memory_query'],
+    });
+    expect(withNullToolsPrompt).toContain('Batching de inspección en 1–2 comandos `bash`');
+  });
 });
 
 describe('delegation progress summary', () => {

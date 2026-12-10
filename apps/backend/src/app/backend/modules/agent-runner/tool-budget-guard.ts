@@ -69,7 +69,7 @@ export class ToolBudgetGuard {
     this.warnThresholdRatio =
       options?.warnThresholdRatio !== undefined
         ? options.warnThresholdRatio
-        : 0.75;
+        : 0.7;
   }
 
   beforeCall(toolName: string, args: unknown): BeforeCallResult {
@@ -113,7 +113,7 @@ export class ToolBudgetGuard {
         callsUsed +
         '/' +
         maxToolCalls +
-        ' tool calls used. Stop exploring and deliver your final result or checkpoint within the next ' +
+        ' tool calls used. Stop exploring: close with a partial result/checkpoint or delegate the remaining work in small batches to ephemeral workers within the next ' +
         (maxToolCalls - callsUsed) +
         ' calls.]';
     }
