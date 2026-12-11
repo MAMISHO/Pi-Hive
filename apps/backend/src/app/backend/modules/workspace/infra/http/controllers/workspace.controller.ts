@@ -1,14 +1,15 @@
-import { Body, Controller, Delete, Get, Inject, Optional, Param, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Delete, forwardRef, Get, Inject, Optional, Param, Post, Put, Query } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
 import { IWorkspace } from '../../../domain/models/workspace.interface.js';
 import { IWorkspaceRepository, IWorkspaceRepositoryToken } from '../../../domain/repositories/workspace-repository.interface.js';
 import { IAgentRepository, IAgentRepositoryToken } from '../../../../agent/domain/repositories/agent-repository.interface.js';
 import { DEFAULT_SYSTEM_PROMPT_ID } from '../../../../../core/infra/prompts/prompt.constants.js';
-import { agentEventEmitter } from '../../../../agent-runner/agent-runner.service.js';
+import { agentEventEmitter, AgentRunnerService } from '../../../../agent-runner/agent-runner.service.js';
 import { AgentEntity } from '../../../../agent/infra/persistence/sequalize/entities/agent.schema.js';
 import { TaskQueueEntity } from '../../../../task-queue/infra/persistence/sequalize/entities/task-queue.schema.js';
-import { AgentSessionHistoryEntity } from '../../../../session-history/infra/persistence/sequalize/entities/agent-session-history.schema.js';
+import { AgentChatEventEntity } from '../../../../chat-transcript/infra/persistence/sequalize/entities/agent-chat-event.schema.js';
+import { deleteSelfReferencedSafely } from '../../../../../core/infra/database/sequalize/fk-safe-delete.js';
 import { NexoPalaceMemoryService } from '../../../../memory-mcp/nexo-palace-memory.service.js';
 
 @Controller('workspaces')
@@ -16,7 +17,8 @@ export class WorkspaceController {
   constructor(
     @Inject(IWorkspaceRepositoryToken) private workspaceRepository: IWorkspaceRepository,
     @Inject(IAgentRepositoryToken) private agentRepository: IAgentRepository,
-    @Optional() @Inject(NexoPalaceMemoryService) private readonly memory?: NexoPalaceMemoryService,
+    @Optional() @Inject(forwardRef(() => NexoPalaceMemoryService)) private readonly memory?: NexoPalaceMemoryService,
+    @Optional() @Inject(forwardRef(() => AgentRunnerService)) private readonly agentRunner?: AgentRunnerService,
   ) {}
 
   private isMemoryFlagEnabled(value: any): boolean {
@@ -104,13 +106,12 @@ export class WorkspaceController {
   }
 
   @Post(':id/session/reset')
-  async resetSession(@Param('id') id: string): Promise<{ ok: boolean; agents: number }> {
-    const agents = await AgentEntity.findAll({ where: { workspace_id: id } as any });
-    for (const a of agents) {
-      agentEventEmitter.emit('agent:session:compact', a.get('id'));
-      agentEventEmitter.emit('agent:session:clear', a.get('id'));
-      await AgentSessionHistoryEntity.create({ workspace_id: id, agent_id: a.get('id'), session_id: a.get('current_session_id'), event_type: 'WORKSPACE_RESET', summary: 'Workspace session reset', details: null, created_at: new Date() } as any).catch(()=>{});
+  async resetSession(@Param('id') id: string): Promise<{ ok: boolean; agents: number; busy?: string[] }> {
+    if (this.agentRunner) {
+      const res = await this.agentRunner.clearWorkspaceSessions(id);
+      return { ok: res.ok, agents: res.cleared, ...(res.busy ? { busy: res.busy } : {}) };
     }
+    const agents = await AgentEntity.findAll({ where: { workspace_id: id } as any });
     return { ok: true, agents: agents.length };
   }
 
@@ -128,23 +129,22 @@ export class WorkspaceController {
 
   @Post(':id/sessions/clear-all')
   async clearAll(@Param('id') id: string): Promise<any> {
+    if (this.agentRunner) {
+      return this.agentRunner.clearWorkspaceSessions(id);
+    }
     const agents = await AgentEntity.findAll({ where: { workspace_id: id } as any });
     const busy = (agents as any[]).filter(a => String(a.get('status') || '') === 'WORKING').map(a => a.get('nickname') || a.get('id'));
-    if (busy.length) return { ok: false, busy, cleared: 0 };
-    // Clear task lineage/queue for the whole workspace and notify UI immediately
-    await TaskQueueEntity.destroy({ where: { workspace_id: id } as any }).catch(() => {});
+    if (busy.length) return { ok: false, busy, cleared: 0, ephemeralRemoved: 0 };
+    await deleteSelfReferencedSafely(TaskQueueEntity, 'parent_task_id', { workspace_id: id });
+    await deleteSelfReferencedSafely(AgentChatEventEntity, 'request_id', { workspace_id: id });
     try { agentEventEmitter.emit('tasks:cleared', { workspaceId: id }); } catch {}
     const ephemeralAgents = (agents as any[]).filter(a => Boolean(a.get('is_ephemeral')));
     const persistentAgents = (agents as any[]).filter(a => !Boolean(a.get('is_ephemeral')));
     if (ephemeralAgents.length) {
-      await AgentEntity.destroy({ where: { workspace_id: id, is_ephemeral: true } as any }).catch(() => {});
+      await AgentEntity.destroy({ where: { workspace_id: id, is_ephemeral: true } as any });
     }
-    const sorted = [...persistentAgents].sort((a: any, b: any) => (a.get('role') === 'CHIEF' ? 0 : 1) - (b.get('role') === 'CHIEF' ? 0 : 1) || String(a.get('nickname')||a.get('id')).localeCompare(String(b.get('nickname')||b.get('id'))));
-    for (const a of sorted) {
-      agentEventEmitter.emit('agent:session:clear', a.get('id'));
-      await AgentSessionHistoryEntity.create({ workspace_id: id, agent_id: a.get('id'), session_id: a.get('current_session_id'), event_type: 'WORKSPACE_RESET', summary: 'Workspace clear-all sessions', details: null, created_at: new Date() } as any).catch(()=>{});
-    }
-    return { ok: true, cleared: sorted.length, ephemeralRemoved: ephemeralAgents.length };
+    try { fs.rmSync(path.resolve(process.cwd(), 'data', 'sessions', id), { recursive: true, force: true }); } catch {}
+    return { ok: true, cleared: persistentAgents.length, ephemeralRemoved: ephemeralAgents.length };
   }
 
   @Put(':id/usage/reset')
@@ -163,8 +163,10 @@ export class WorkspaceController {
 
   @Delete(':id')
   async remove(@Param('id') id: string): Promise<{ ok: boolean }> {
-    await TaskQueueEntity.destroy({ where: { workspace_id: id } as any }).catch(()=>{});
+    await deleteSelfReferencedSafely(TaskQueueEntity, 'parent_task_id', { workspace_id: id }).catch(() => {});
+    await deleteSelfReferencedSafely(AgentChatEventEntity, 'request_id', { workspace_id: id }).catch(() => {});
     await AgentEntity.destroy({ where: { workspace_id: id } as any }).catch(()=>{});
+    try { fs.rmSync(path.resolve(process.cwd(), 'data', 'sessions', id), { recursive: true, force: true }); } catch {}
     await this.workspaceRepository.delete(id);
     return { ok: true };
   }

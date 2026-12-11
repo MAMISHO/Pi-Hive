@@ -6,6 +6,9 @@ import { IWorkspaceRepository, IWorkspaceRepositoryToken } from '../../../../wor
 import { agentEventEmitter, AgentRunnerService } from '../../../../agent-runner/agent-runner.service.js';
 import { AppSettingsService } from '../../../../app-settings/app-settings.service.js';
 import { NexoPalaceMemoryService } from '../../../../memory-mcp/nexo-palace-memory.service.js';
+import { AgentChatEventEntity } from '../../../../chat-transcript/infra/persistence/sequalize/entities/agent-chat-event.schema.js';
+import { deleteSelfReferencedSafely } from '../../../../../core/infra/database/sequalize/fk-safe-delete.js';
+import * as fs from 'fs';
 import * as path from 'path';
 
 function normalizeModels(raw: any): Array<{ provider: string; models: string[] }> {
@@ -241,7 +244,15 @@ export class AgentController {
   }
 
   @Put(':id/stop') async stop(@Param('id') id: string) { try { const stopped = await this.agentRunner.stopAgent(id, { reason: 'user_stop', notifySender: false }); agentEventEmitter.emit('agent:stop', { agentId: id, reason: 'user_stop', notifySender: false }); return { stopped: !!stopped }; } catch (e) { console.error('[agents][STOP] failed', id, e); agentEventEmitter.emit('agent:stop', { agentId: id, reason: 'user_stop', notifySender: false }); return { stopped: false }; } }
-  @Put(':id/session/clear') async clearSession(@Param('id') id: string) { agentEventEmitter.emit('agent:session:clear', id); return { ok: true }; }
+  @Put(':id/session/clear')
+  async clearSession(@Param('id') id: string) {
+    if (this.agentRunner && typeof this.agentRunner.clearAgentSession === 'function') {
+      await this.agentRunner.clearAgentSession(id);
+    } else {
+      agentEventEmitter.emit('agent:session:clear', id);
+    }
+    return { ok: true };
+  }
   @Put(':id/session/compact') async compactSession(@Param('id') id: string) { agentEventEmitter.emit('agent:session:compact', id); return { ok: true }; }
   @Put(':id/session/resume') async resumeSession(@Param('id') id: string) { agentEventEmitter.emit('agent:session:resume', id); return { ok: true }; }
 
@@ -292,6 +303,11 @@ export class AgentController {
       return { ok: false, reason: 'not_archived', message: 'Solo se puede eliminar definitivamente un agente deshabilitado.' };
     }
     console.log(`[agents][DELETE permanent] id=${id} name=${(agent as any).nickname || (agent as any).name} archived_at=${(agent as any).archived_at}`);
+    await deleteSelfReferencedSafely(AgentChatEventEntity, 'request_id', { agent_id: id }).catch(() => {});
+    try {
+      const wsDir = path.resolve(process.cwd(), 'data', 'sessions', (agent as any).workspace_id || 'default', id);
+      fs.rmSync(wsDir, { recursive: true, force: true });
+    } catch {}
     await this.agentRepository.hardDelete(id);
     const after = await this.agentRepository.get(id);
     console.log(`[agents][DELETE permanent] id=${id} deleted=${!after}`);

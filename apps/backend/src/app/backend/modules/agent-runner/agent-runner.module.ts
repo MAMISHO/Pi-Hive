@@ -16,7 +16,7 @@ import { DelegationPlannerService } from './delegation-planner.service.js';
 import { DelegationPlanStore } from './delegation-plan.store.js';
 
 @Module({
-  imports: [forwardRef(() => AgentModule), TaskQueueModule, AgentMemoryModule, WorkspaceModule, MemoryMcpModule],
+  imports: [forwardRef(() => AgentModule), TaskQueueModule, AgentMemoryModule, forwardRef(() => WorkspaceModule), MemoryMcpModule],
   controllers: [RunTraceController],
   providers: [AgentRunnerService, AgentGateway, IdentityResolverService, PromptBuilderService, RunTraceService, DelegationPlannerService, DelegationPlanStore],
   exports: [AgentRunnerService, AgentGateway, IdentityResolverService, PromptBuilderService, RunTraceService, DelegationPlannerService, DelegationPlanStore],

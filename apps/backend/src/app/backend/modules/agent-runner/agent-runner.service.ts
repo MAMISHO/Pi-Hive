@@ -48,10 +48,14 @@ import {
   buildQuotaRetryMessage,
   MAX_QUOTA_REQUEUE_ATTEMPTS,
 } from './runtime-resilience.js';
-import { taskEventEmitter } from '../task-queue/infra/persistence/sequalize/entities/task-queue.schema.js';
+import { Op } from 'sequelize';
+import { taskEventEmitter, TaskQueueEntity } from '../task-queue/infra/persistence/sequalize/entities/task-queue.schema.js';
+import { AgentEntity } from '../agent/infra/persistence/sequalize/entities/agent.schema.js';
 import { AgentStatus } from '../agent/domain/models/agent-status.enum.js';
 import { AgentSessionHistoryEntity } from '../session-history/infra/persistence/sequalize/entities/agent-session-history.schema.js';
 import { AgentChatEventEntity } from '../chat-transcript/infra/persistence/sequalize/entities/agent-chat-event.schema.js';
+import { DelegationPlanEntity } from './infra/persistence/sequalize/entities/delegation-plan.schema.js';
+import { deleteSelfReferencedSafely } from '../../core/infra/database/sequalize/fk-safe-delete.js';
 
 export const agentEventEmitter = new EventEmitter();
 export const taskLastActivityMap = new Map<number, string>();
@@ -2639,12 +2643,29 @@ export class AgentRunnerService implements OnModuleInit {
     return { sessionManager: SessionManager.create(cwd, sessionDir), isResumed: false };
   }
 
-  async clearAgentSession(agentId: string): Promise<void> {
-    const agent = await this.agentRepository.get(agentId);
-    if (!agent) return;
-    await this.compactAgentSession(agentId, 'SESSION_CLEARED').catch(() => {});
+  private removeAgentSessionFiles(workspaceId: string | null | undefined, agentId: string, currentSessionId?: string | null): void {
+    const sessionsRoot = path.resolve(process.cwd(), 'data', 'sessions');
+    const agentSessionDir = path.join(sessionsRoot, workspaceId || 'default', agentId);
+    try { fs.rmSync(agentSessionDir, { recursive: true, force: true }); } catch (e) { console.warn('[AgentRunner] removeAgentSessionFiles dir failed', agentSessionDir, e); }
+    if (currentSessionId && typeof currentSessionId === 'string') {
+      try {
+        const resolved = path.resolve(currentSessionId);
+        if (resolved.startsWith(sessionsRoot + path.sep) && fs.existsSync(resolved)) {
+          fs.rmSync(resolved, { force: true });
+        }
+      } catch {}
+    }
+  }
 
-    // Drop live/in-memory session and runner state so cleared agents never reuse old context/tools/prompts
+  private removeWorkspaceSessionFiles(workspaceId: string): void {
+    const sessionsRoot = path.resolve(process.cwd(), 'data', 'sessions');
+    const wsSessionDir = path.join(sessionsRoot, workspaceId);
+    try { fs.rmSync(wsSessionDir, { recursive: true, force: true }); } catch (e) { console.warn('[AgentRunner] removeWorkspaceSessionFiles failed', wsSessionDir, e); }
+  }
+
+  private async dropAgentInMemoryState(agentId: string, reason = 'session_clear'): Promise<void> {
+    const aborter = this.runAborters.get(agentId);
+    if (aborter) { try { aborter.resolve(reason); } catch {} }
     const live = this.activeSessions.get(agentId);
     if (live) {
       try { if (typeof (live as any).abort === 'function') await (live as any).abort().catch(() => {}); } catch {}
@@ -2656,34 +2677,104 @@ export class AgentRunnerService implements OnModuleInit {
     this.currentTaskByAgent.delete(agentId);
     this.pendingByAgent.delete(agentId);
     this.processingAgents.delete(agentId);
+  }
+
+  private async archiveAgentSessionHistory(agent: IAgent, eventType: 'SESSION_CLEARED' | 'WORKSPACE_RESET'): Promise<void> {
+    if (!agent.workspace_id) return;
+    const events = await AgentChatEventEntity.findAll({
+      where: { workspace_id: agent.workspace_id, agent_id: agent.id } as any,
+      order: [['id', 'ASC']],
+    }).catch(() => [] as any[]);
+    const taskWhere = {
+      workspace_id: agent.workspace_id,
+      [Op.or]: [{ receiver_agent_id: agent.id }, { sender_agent_id: agent.id }],
+    } as any;
+    const tasks = await TaskQueueEntity.findAll({
+      where: taskWhere,
+      order: [['id', 'ASC']],
+    }).catch(() => [] as any[]);
+    const details = {
+      transcript: (events as any[]).map((e: any) => ({
+        id: e.id, kind: e.kind, direction: e.direction, content: e.content, task_id: e.task_id, created_at: e.created_at,
+      })),
+      tasks: (tasks as any[]).map((t: any) => ({
+        id: t.id, sender_agent_id: t.sender_agent_id, receiver_agent_id: t.receiver_agent_id, payload: t.payload, status: t.status, response: t.response, parent_task_id: t.parent_task_id, created_at: t.created_at,
+      })),
+    };
+    await AgentSessionHistoryEntity.create({
+      workspace_id: agent.workspace_id,
+      agent_id: agent.id,
+      session_id: agent.current_session_id,
+      event_type: eventType,
+      summary: `Chat/sesión archivada (${(events as any[]).length} eventos) — ${agent.nickname}`,
+      details: JSON.stringify(details),
+      created_at: new Date(),
+    } as any).catch((e) => console.warn('[AgentRunner] archiveAgentSessionHistory failed', e));
+  }
+
+  private async reinjectPostClearSystemPrompt(agent: IAgent): Promise<void> {
+    if (!agent.workspace_id || (agent as any).archived_at) return;
+    try {
+      const team = await this.identityResolverService.getAvailableAgents(agent.workspace_id);
+      const sp = await this.promptBuilder.buildSystem({ agent, team } as any);
+      if (String(sp || '').trim()) {
+        // sp already includes agent additional_instruction (PromptBuilder.buildSystem); do not append it again.
+        const ctx = `[SYSTEM CONTEXT · injected by Pi-Hive (post-clear)]\nEres ${agent.nickname} (id=${agent.id}, rol=${agent.role}, workspace=${agent.workspace_id}).\n\n${sp}`;
+        await AgentChatEventEntity.create({
+          workspace_id: agent.workspace_id,
+          agent_id: agent.id,
+          task_id: null,
+          parent_task_id: null,
+          request_id: null,
+          request_parent_id: null,
+          direction: 'OUTBOUND',
+          kind: 'system_prompt',
+          content: ctx,
+          collapsible_group_id: `system-${agent.id}-${Date.now()}`,
+          created_at: new Date(),
+        } as any);
+        this.systemPromptHashByAgent.set(agent.id, createHash('sha1').update(String(sp)).digest('hex'));
+      }
+    } catch (e) {
+      console.warn('[AgentRunner] reinjectPostClearSystemPrompt failed', agent.id, e);
+    }
+  }
+
+  private async resetAgentSessionRecord(agent: IAgent): Promise<void> {
+    await this.agentRepository.update({
+      ...agent,
+      status: AgentStatus.IDLE,
+      current_session_id: null,
+      session_root_task_id: null,
+      session_turn_count: 0,
+      system_prompt_hash: null,
+    } as any);
+  }
+
+  async clearAgentSession(agentId: string): Promise<void> {
+    const agent = await this.agentRepository.get(agentId);
+    if (!agent) return;
+
+    // Drop live/in-memory session and runner state so cleared agents never reuse old context/tools/prompts
+    await this.dropAgentInMemoryState(agentId, 'session_clear');
 
     if (agent.workspace_id) {
-      const events = await AgentChatEventEntity.findAll({ where: { workspace_id: agent.workspace_id, agent_id: agent.id } as any, order: [['id', 'ASC']] }).catch(() => [] as any[]);
-      const { TaskQueueEntity } = await import('../task-queue/infra/persistence/sequalize/entities/task-queue.schema.js');
-      const { Op } = await import('sequelize');
-      const taskWhere = { workspace_id: agent.workspace_id, [Op.or]: [{ receiver_agent_id: agent.id }, { sender_agent_id: agent.id }] } as any;
-      const tasks = await TaskQueueEntity.findAll({ where: taskWhere, order: [['id', 'ASC']] }).catch(() => [] as any[]);
-      const details = {
-        transcript: (events as any[]).map((e: any) => ({ id: e.id, kind: e.kind, direction: e.direction, content: e.content, task_id: e.task_id, created_at: e.created_at })),
-        tasks: (tasks as any[]).map((t: any) => ({ id: t.id, sender_agent_id: t.sender_agent_id, receiver_agent_id: t.receiver_agent_id, payload: t.payload, status: t.status, response: t.response, parent_task_id: t.parent_task_id, created_at: t.created_at })),
-      };
-      await TaskQueueEntity.destroy({ where: taskWhere }).catch(() => {});
-      await AgentSessionHistoryEntity.create({ workspace_id: agent.workspace_id, agent_id: agent.id, session_id: agent.current_session_id, event_type: 'SESSION_CLEARED', summary: `Chat/sesión archivada (${(events as any[]).length} eventos) — ${agent.nickname}`, details: JSON.stringify(details), created_at: new Date() } as any).catch(() => {});
-      await AgentChatEventEntity.destroy({ where: { workspace_id: agent.workspace_id, agent_id: agent.id } as any }).catch(() => {});
-      try {
-        const team = await this.identityResolverService.getAvailableAgents(agent.workspace_id);
-        const sp = await this.promptBuilder.buildSystem({ agent, team } as any);
-        if (String(sp || '').trim()) {
-          // sp already includes agent additional_instruction (PromptBuilder.buildSystem); do not append it again.
-          const ctx = `[SYSTEM CONTEXT · injected by Pi-Hive (post-clear)]\nEres ${agent.nickname} (id=${agent.id}, rol=${agent.role}, workspace=${agent.workspace_id}).\n\n${sp}`;
-          await AgentChatEventEntity.create({ workspace_id: agent.workspace_id, agent_id: agent.id, task_id: null, parent_task_id: null, request_id: null, request_parent_id: null, direction: 'OUTBOUND', kind: 'system_prompt', content: ctx, collapsible_group_id: `system-${agent.id}-${Date.now()}`, created_at: new Date() } as any);
-          this.systemPromptHashByAgent.set(agentId, createHash('sha1').update(String(sp)).digest('hex'));
-        }
-      } catch {}
+      await this.archiveAgentSessionHistory(agent, 'SESSION_CLEARED');
+      const taskWhere = {
+        workspace_id: agent.workspace_id,
+        [Op.or]: [{ receiver_agent_id: agent.id }, { sender_agent_id: agent.id }],
+      } as any;
+      await deleteSelfReferencedSafely(TaskQueueEntity, 'parent_task_id', taskWhere);
+      await deleteSelfReferencedSafely(AgentChatEventEntity, 'request_id', { agent_id: agent.id });
+    } else {
+      await deleteSelfReferencedSafely(AgentChatEventEntity, 'request_id', { agent_id: agent.id });
     }
 
+    this.removeAgentSessionFiles(agent.workspace_id, agent.id, agent.current_session_id);
+    await this.reinjectPostClearSystemPrompt(agent);
+
     this.systemPromptInjected.add(agentId); // mark post-clear context as injected; next run starts fresh session (no current_session_id)
-    await this.agentRepository.update({ ...agent, status: 'IDLE', current_session_id: null } as any);
+    await this.resetAgentSessionRecord(agent);
     this.emitStatus(agentId, 'IDLE', (agent as any).workspace_id, null, null, 'session_clear');
     this.emitQueueState(agentId, (agent as any).workspace_id);
     agentEventEmitter.emit('agent:transcript:cleared', { agentId, workspaceId: agent.workspace_id });
@@ -2838,13 +2929,68 @@ export class AgentRunnerService implements OnModuleInit {
     return { ok: true, stopped };
   }
 
-  async clearWorkspaceSessions(workspaceId: string): Promise<{ ok: boolean; cleared: number; busy?: string[] }> {
+  async clearWorkspaceSessions(workspaceId: string): Promise<{ ok: boolean; cleared: number; ephemeralRemoved: number; busy?: string[] }> {
     const agents = await this.agentRepository.getAll();
-    const wsAgents = agents.filter((a: any) => a.workspace_id === workspaceId && !(a as any).archived_at);
-    const busy = wsAgents.filter(a => this.processingAgents.has(a.id) || this.currentTaskByAgent.has(a.id) || a.status === 'WORKING').map(a => a.nickname || a.id);
-    if (busy.length) return { ok: false, cleared: 0, busy };
-    wsAgents.sort((a: any, b: any) => (a.role === 'CHIEF' ? 0 : 1) - (b.role === 'CHIEF' ? 0 : 1) || String(a.nickname||a.id).localeCompare(String(b.nickname||b.id)));
-    for (const a of wsAgents) { await this.clearAgentSession(a.id).catch(() => {}); }
-    return { ok: true, cleared: wsAgents.length };
+    const wsAgents = agents.filter((a: any) => a.workspace_id === workspaceId);
+    const busy = wsAgents
+      .filter((a) => this.processingAgents.has(a.id) || this.currentTaskByAgent.has(a.id) || a.status === AgentStatus.WORKING)
+      .map((a) => a.nickname || a.id);
+    if (busy.length) return { ok: false, cleared: 0, ephemeralRemoved: 0, busy };
+
+    const ephemeralAgents = wsAgents.filter((a: any) => Boolean(a.is_ephemeral));
+    const persistentAgents = wsAgents.filter((a: any) => !a.is_ephemeral);
+    const activePersistent = persistentAgents
+      .filter((a: any) => !a.archived_at)
+      .sort((a: any, b: any) => (a.role === 'CHIEF' ? 0 : 1) - (b.role === 'CHIEF' ? 0 : 1) || String(a.nickname || a.id).localeCompare(String(b.nickname || b.id)));
+    const archivedPersistent = persistentAgents.filter((a: any) => Boolean(a.archived_at));
+
+    for (const a of wsAgents) {
+      await this.dropAgentInMemoryState(a.id, 'workspace_clear');
+    }
+
+    for (const a of activePersistent) {
+      await this.archiveAgentSessionHistory(a, 'WORKSPACE_RESET');
+    }
+
+    const wsAgentIds = wsAgents.map((a) => a.id).filter(Boolean);
+    const taskClauses: any[] = [{ workspace_id: workspaceId }];
+    if (wsAgentIds.length > 0) {
+      taskClauses.push({ workspace_id: null, sender_agent_id: { [Op.in]: wsAgentIds } });
+      taskClauses.push({ workspace_id: null, receiver_agent_id: { [Op.in]: wsAgentIds } });
+    }
+    await deleteSelfReferencedSafely(TaskQueueEntity, 'parent_task_id', { [Op.or]: taskClauses });
+
+    const chatClauses: any[] = [{ workspace_id: workspaceId }];
+    if (wsAgentIds.length > 0) {
+      chatClauses.push({ agent_id: { [Op.in]: wsAgentIds } });
+    }
+    await deleteSelfReferencedSafely(AgentChatEventEntity, 'request_id', { [Op.or]: chatClauses });
+
+    await DelegationPlanEntity.update(
+      { state: 'aborted' } as any,
+      { where: { workspace_id: workspaceId, state: 'active' } as any },
+    ).catch((e) => console.warn('[AgentRunner] abort delegation plans failed', e));
+
+    this.removeWorkspaceSessionFiles(workspaceId);
+
+    if (ephemeralAgents.length > 0) {
+      await AgentEntity.destroy({ where: { workspace_id: workspaceId, is_ephemeral: true } as any });
+    }
+
+    for (const a of archivedPersistent) {
+      await this.resetAgentSessionRecord(a);
+    }
+
+    for (const a of activePersistent) {
+      await this.reinjectPostClearSystemPrompt(a);
+      this.systemPromptInjected.add(a.id);
+      await this.resetAgentSessionRecord(a);
+      this.emitStatus(a.id, AgentStatus.IDLE, workspaceId, null, null, 'session_clear');
+      this.emitQueueState(a.id, workspaceId);
+      agentEventEmitter.emit('agent:transcript:cleared', { agentId: a.id, workspaceId });
+    }
+
+    agentEventEmitter.emit('tasks:cleared', { workspaceId });
+    return { ok: true, cleared: activePersistent.length, ephemeralRemoved: ephemeralAgents.length };
   }
 }

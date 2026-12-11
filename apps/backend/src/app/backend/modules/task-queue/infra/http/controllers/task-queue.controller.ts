@@ -8,6 +8,7 @@ import { taskEventEmitter } from '../../persistence/sequalize/entities/task-queu
 import { TaskQueueEntity } from '../../persistence/sequalize/entities/task-queue.schema.js';
 import { AgentEntity } from '../../../../agent/infra/persistence/sequalize/entities/agent.schema.js';
 import { AgentRunnerService, getTaskLastActivity } from '../../../../agent-runner/agent-runner.service.js';
+import { deleteSelfReferencedSafely } from '../../../../../core/infra/database/sequalize/fk-safe-delete.js';
 
 @Controller('tasks')
 export class TaskQueueController {
@@ -102,13 +103,20 @@ export class TaskQueueController {
 
   @Delete('workspace/:workspaceId/clear')
   async clearByWorkspace(@Param('workspaceId') workspaceId: string): Promise<any> {
-    const n = await TaskQueueEntity.destroy({ where: { workspace_id: workspaceId } as any });
+    const wsAgents = await AgentEntity.findAll({ where: { workspace_id: workspaceId } as any, attributes: ['id'] });
+    const agentIds = wsAgents.map(a => a.id).filter(Boolean);
+    const orClauses: any[] = [{ workspace_id: workspaceId }];
+    if (agentIds.length > 0) {
+      orClauses.push({ workspace_id: null, sender_agent_id: { [Op.in]: agentIds } });
+      orClauses.push({ workspace_id: null, receiver_agent_id: { [Op.in]: agentIds } });
+    }
+    const n = await deleteSelfReferencedSafely(TaskQueueEntity, 'parent_task_id', { [Op.or]: orClauses });
     try { const { agentEventEmitter } = await import('../../../../agent-runner/agent-runner.service.js'); agentEventEmitter.emit('tasks:cleared', { workspaceId }); } catch (e) { try { (require('../../../../agent-runner/agent-runner.service.js') as any).agentEventEmitter?.emit('tasks:cleared', { workspaceId }); } catch {} }
     return { ok: true, deleted: n };
   }
 
   @Delete(':id')
   async remove(@Param('id') id: string): Promise<void> {
-    await TaskQueueEntity.destroy({ where: { id: parseInt(id, 10) } as any });
+    await deleteSelfReferencedSafely(TaskQueueEntity, 'parent_task_id', { id: parseInt(id, 10) });
   }
 }

@@ -5,9 +5,10 @@ import { WorkspaceRepository } from './infrastructure/workspace.repository.js';
 import { IWorkspaceRepositoryToken } from './domain/repositories/workspace-repository.interface.js';
 import { WorkspaceController } from './infra/http/controllers/workspace.controller.js';
 import { AgentModule } from '../agent/agent.module.js';
+import { AgentRunnerModule } from '../agent-runner/agent-runner.module.js';
 
 @Module({
-  imports: [forwardRef(() => AgentModule)],
+  imports: [forwardRef(() => AgentModule), forwardRef(() => AgentRunnerModule)],
   controllers: [WorkspaceController],
   providers: [
     { provide: 'WORKSPACE_MODEL', useValue: WorkspaceEntity },

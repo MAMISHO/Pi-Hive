@@ -40,7 +40,12 @@ export const databaseProviders = [
           DelegationPlanEntity,
           AppSettingEntity,
         ]);
-        await sequelize.sync({ alter: true });
+        await sequelize.query('PRAGMA foreign_keys = OFF;');
+        try {
+          await sequelize.sync({ alter: true });
+        } finally {
+          await sequelize.query('PRAGMA foreign_keys = ON;');
+        }
         console.log('Database synchronized.');
 
         // Seed/refresh immutable default system prompt (global) from catalog files

@@ -128,7 +128,7 @@ export class AppComponent implements OnInit, OnDestroy {
     const ok = await this.feedback.confirm({ title: 'Limpiar sesiones', message: '¿Limpiar todas las sesiones de los agentes del workspace (en orden)?\nSe archivará el historial.', confirmLabel: 'Limpiar sesiones', danger: true });
     if (!ok) return;
     this.ws.clearAllSessions(this.activeWs.id).subscribe({
-      next: (r:any)=>{ if (r?.ok) this.feedback.success(`Sesiones limpiadas (${r.cleared||0}).`); else this.feedback.warn(`No se pudo limpiar: ${ (r?.busy||[]).join(', ') || 'agentes ocupados' }`); this.loadAgents(); },
+      next: (r:any)=>{ if (r?.ok) this.feedback.success(`Sesiones limpiadas (${r.cleared||0}).`); else this.feedback.warn(`No se pudo limpiar: ${ (r?.busy||[]).join(', ') || 'agentes ocupados' }`); this.loadAgents(); this.agentService.notifyAgentsChanged(); },
       error: (e)=> this.feedback.error(e?.error?.message || 'Error limpiando sesiones')
     });
   }
