@@ -25,6 +25,8 @@ export interface IAgent {
   session_policy?: 'reuse_in_chain' | 'persistent' | 'per_task';
   thinkingLevel?: 'off'|'minimal'|'low'|'medium'|'high'|'xhigh'|'max';
   memory_enabled?: boolean | null;
+  allow_inline_code?: boolean;
+  allow_acp_native_tools?: boolean;
   archived_at?: Date | string | null;
   usage_reset_at?: Date | string | null;
 }

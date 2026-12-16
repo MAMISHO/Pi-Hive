@@ -17,6 +17,8 @@ export interface IAgent {
   session_turn_count?: number;
   session_policy?: 'reuse_in_chain' | 'persistent' | 'per_task';
   thinkingLevel?: ThinkingLevel;
+  allow_inline_code?: boolean;
+  allow_acp_native_tools?: boolean;
   memory_enabled?: boolean | null; memoryPreference?: boolean; memoryEffective?: boolean; memoryAvailable?: boolean; memoryGlobalEnabled?: boolean; memoryConfigured?: boolean; memoryWorkspaceEnabled?: boolean;
   current_session_id?: string | null; task_state?: Record<string, unknown> | null;
   archived_at?: Date | null; created_at?: Date | null; updated_at?: Date | null;

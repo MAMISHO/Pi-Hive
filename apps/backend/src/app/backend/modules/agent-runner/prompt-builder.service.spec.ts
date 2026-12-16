@@ -1,4 +1,8 @@
+import * as fs from 'fs';
+import * as path from 'path';
 import { PromptBuilderService } from './prompt-builder.service.js';
+import { PromptCatalogService } from '../../core/infra/prompts/prompt-catalog.service.js';
+import { PROMPT_FILES, PROMPTS_DIR } from '../../core/infra/prompts/prompt.constants.js';
 import { allowedToolsForTaskFlow, buildPlannerRoster, canPlanDelegation, explicitRecipientFromRequest, formatDelegationProgressSummary, selectCallbackInstruction } from './delegation-runtime-policy.js';
 import { DelegationPlanStore, type DelegationNode } from './delegation-plan.store.js';
 
@@ -38,6 +42,61 @@ describe('PromptBuilderService migration prompt layers', () => {
     expect(withMem).toContain('fallback acotado');
     expect(withMem).toContain('Nunca ejecutes nombres MCP mediante bash');
     expect(withMem).not.toContain('{{QUERY_TOOL}}');
+  });
+
+  it('loads circuit-breaker and standard nexo-palace vocabulary directives from decoupled memory-backed-delegation prompt file', async () => {
+    const promptsDir = [
+      path.resolve(process.cwd(), 'apps', 'backend', PROMPTS_DIR),
+      path.resolve(process.cwd(), PROMPTS_DIR),
+    ].find((p) => fs.existsSync(p))!;
+    const readPrompt = (rel: string) => fs.readFileSync(path.join(promptsDir, rel), 'utf8').trimEnd();
+    const catalog = new PromptCatalogService({
+      get: readPrompt,
+      getSystemDefault: () => readPrompt(PROMPT_FILES.SYSTEM_DEFAULT),
+      getChiefDefault: () => readPrompt(PROMPT_FILES.CHIEF_DEFAULT),
+      getWorkerCoordination: () => readPrompt(PROMPT_FILES.WORKER_COORDINATION),
+      getMemoryExploration: () => readPrompt(PROMPT_FILES.MEMORY_EXPLORATION),
+      getEphemeralDelegationPolicy: () => readPrompt(PROMPT_FILES.EPHEMERAL_DELEGATION_POLICY),
+      getEphemeralExecutionDiscipline: () => readPrompt(PROMPT_FILES.EPHEMERAL_EXECUTION_DISCIPLINE),
+      getMemoryBackedDelegation: () => readPrompt(PROMPT_FILES.MEMORY_BACKED_DELEGATION),
+      getBranchCallbackContinuity: () => readPrompt(PROMPT_FILES.BRANCH_CALLBACK_CONTINUITY),
+      getCannotDelegateToEphemeral: () => readPrompt(PROMPT_FILES.CANNOT_DELEGATE_TO_EPHEMERAL),
+      getEphemeralCannotSpawnEphemeral: () => readPrompt(PROMPT_FILES.EPHEMERAL_CANNOT_SPAWN_EPHEMERAL),
+      getToolBudgetExhaustionRecovery: () => readPrompt(PROMPT_FILES.TOOL_BUDGET_EXHAUSTION_RECOVERY),
+      getReadonlyInspectionSteer: () => readPrompt(PROMPT_FILES.READONLY_INSPECTION_STEER),
+    });
+    const fileBuilder = new PromptBuilderService(
+      { get: async () => ({ id: 'ws', name: 'landing-template-harness', path: '/tmp/landing-template-harness', role_bindings: '{}' } as any) } as any,
+      catalog,
+    );
+    jest.spyOn((fileBuilder as any), 'resolveSystemPrompt').mockResolvedValue('[BASE] rule');
+
+    const withMem = await fileBuilder.buildSystem({
+      agent,
+      team: [agent, worker],
+      memoryEffective: true,
+      memoryToolNames: ['mcp__nexo_palace__memory_query', 'mcp__nexo_palace__memory_record_decision'],
+    });
+    expect(withMem).toContain('CIRCUIT-BREAKER DE INFRAESTRUCTURA');
+    expect(withMem).toContain('VOCABULARIO ESTÁNDAR DE MEMORIA (nexo-palace)');
+    expect(withMem).toContain('CHECKPOINT:<scope>');
+    expect(withMem).toContain('BLOCKER:<scope>');
+    expect(withMem).toContain('DECISION:<scope>');
+    expect(withMem).toContain('ARTIFACT:<scope>');
+    expect(withMem).toContain('GIVEN <estado> | WHEN <acción/fallo> | THEN <siguiente paso exacto>');
+
+    const withoutMem = await fileBuilder.buildSystem({ agent, team: [agent, worker], memoryEffective: false });
+    expect(withoutMem).not.toContain('CIRCUIT-BREAKER DE INFRAESTRUCTURA');
+    expect(withoutMem).not.toContain('VOCABULARIO ESTÁNDAR DE MEMORIA (nexo-palace)');
+
+    const ephemeral = await fileBuilder.buildSystem({
+      agent: { ...worker, is_ephemeral: true, context_mode: 'minimal', allowed_tools: ['bash', 'read'] },
+      team: [agent, worker],
+      memoryEffective: true,
+      memoryToolNames: ['mcp__nexo_palace__memory_query'],
+    });
+    expect(ephemeral).not.toContain('CIRCUIT-BREAKER DE INFRAESTRUCTURA');
+    expect(ephemeral).not.toContain('VOCABULARIO ESTÁNDAR DE MEMORIA (nexo-palace)');
   });
 
   it('derives memory skill from runtime tool names and warns on write tools', async () => {

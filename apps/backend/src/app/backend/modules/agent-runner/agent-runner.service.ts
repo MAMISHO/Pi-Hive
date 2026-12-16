@@ -31,10 +31,12 @@ import { evaluateDelegationLoopGuard } from './delegation-loop-guard.js';
 import { explicitlyRequestsAgent } from './delegation-plan-validation.js';
 import { allowedToolsForTaskFlow, buildActiveRootGoalBlock, buildPlannerRoster, canPlanDelegation, explicitRecipientFromRequest, formatDelegationProgressSummary, selectCallbackInstruction } from './delegation-runtime-policy.js';
 import { spawnEphemeralWorker, ephemeralFanInCoordinator, type ThinkingLevel } from './ephemeral-worker.js';
-import { normalizeToolList, shouldEnforceAcpIsolation } from './tool-normalization.js';
+import { normalizeToolList, shouldEnforceAcpIsolation, validateNativeSubagentToolCall } from './tool-normalization.js';
 import { buildPassiveInspectionRecoveryNudge, buildPrematureClosureNudge, evaluatePrematureRootClosure } from './turn-recovery-guards.js';
 import { isPhantomDelegationNarration, isPhantomActionNarration } from './phantom-delegation-guard.js';
 import { buildSessionContinuityPrefix } from './session-continuity.js';
+import { validateInlineCodeExecution } from './inline-code-guard.js';
+import { shouldDisallowAcpNativeTools } from './acp-provider.util.js';
 import {
   TurnProgressTracker,
   isToolBudgetExhaustionReason,
@@ -1261,30 +1263,24 @@ export class AgentRunnerService implements OnModuleInit {
       const wsAllowedPaths: string[] = Array.isArray((workspace as any)?.allowed_paths)
         ? (workspace as any).allowed_paths.map((p: any) => String(p || '').trim()).filter(Boolean)
         : [];
-      const isCmdAcpModel = String((agent as any)?.task_state?.model || '').toLowerCase().startsWith('cmd-acp/');
-      const agentAllowedTools: string[] | null = Array.isArray((agent as any)?.allowed_tools)
-        ? (agent as any).allowed_tools.map((t: any) => String(t || '').trim().toLowerCase()).filter(Boolean)
-        : null;
-      const disallowNativeTools =
-        isCmdAcpModel &&
-        agentAllowedTools !== null &&
-        !agentAllowedTools.includes('bash') &&
-        !agentAllowedTools.includes('shell');
+      const agentModelSpec = String((agent as any)?.task_state?.model || '');
+      const disallowAcpNativeTools = shouldDisallowAcpNativeTools(
+        agentModelSpec,
+        (agent as any)?.allow_acp_native_tools === true,
+      );
 
       if (wsSandboxMode === 'allowed_paths' && wsAllowedPaths.length > 0) {
         process.env.PI_CMD_ACP_ALLOWED_PATHS = JSON.stringify(wsAllowedPaths);
-        if (isCmdAcpModel) {
-          process.env.PI_CMD_ACP_PERMISSION_MODE = 'auto_edit';
-        }
       } else {
         delete process.env.PI_CMD_ACP_ALLOWED_PATHS;
-        delete process.env.PI_CMD_ACP_PERMISSION_MODE;
       }
+      delete process.env.PI_CMD_ACP_PERMISSION_MODE;
 
-      if (disallowNativeTools) {
+      if (disallowAcpNativeTools) {
+        process.env.PI_ACP_DISALLOW_NATIVE_TOOLS = '1';
         process.env.PI_CMD_ACP_DISALLOW_NATIVE_TOOLS = '1';
-        process.env.PI_CMD_ACP_PERMISSION_MODE = 'auto_edit';
       } else {
+        delete process.env.PI_ACP_DISALLOW_NATIVE_TOOLS;
         delete process.env.PI_CMD_ACP_DISALLOW_NATIVE_TOOLS;
       }
 
@@ -1296,6 +1292,10 @@ export class AgentRunnerService implements OnModuleInit {
         pi.on('tool_call', async (event: any) => {
           const name = String(event?.toolName || event?.tool_name || event?.name || '');
           if (!name) return undefined;
+          const nativeSubagentCheck = validateNativeSubagentToolCall(name, sessionTools);
+          if (!nativeSubagentCheck.allowed) {
+            return { block: true as const, reason: nativeSubagentCheck.reason };
+          }
           const input = event?.input ?? event?.args ?? {};
           const sandboxCheck = validateToolSandbox(
             input,
@@ -1304,6 +1304,14 @@ export class AgentRunnerService implements OnModuleInit {
           );
           if (!sandboxCheck.allowed) {
             return { block: true as const, reason: sandboxCheck.violation };
+          }
+          const inlineCodeCheck = validateInlineCodeExecution(
+            name,
+            input,
+            (agent as any).allow_inline_code === true,
+          );
+          if (!inlineCodeCheck.allowed) {
+            return { block: true as const, reason: inlineCodeCheck.reason };
           }
           const check = toolBudgetGuard.beforeCall(name, input);
           if (!check.allow) {
@@ -1318,8 +1326,9 @@ export class AgentRunnerService implements OnModuleInit {
       try {
         // Pi owns MCP configuration; only include the optional memory server when this
         // agent is effectively enabled. Other Pi MCP servers keep their configured behavior.
+        const disableCodemode = (agent as any).allow_inline_code !== true;
         const memoryMcpOptions: any = this.memoryService
-          ? await this.memoryService.resourceLoaderOptions(memoryEffective && !terminalWorkerResult)
+          ? await this.memoryService.resourceLoaderOptions(memoryEffective && !terminalWorkerResult, { disableCodemode })
           : {};
         const existingFactories = Array.isArray(memoryMcpOptions?.extensionFactories)
           ? memoryMcpOptions.extensionFactories
@@ -2316,20 +2325,31 @@ export class AgentRunnerService implements OnModuleInit {
 
         const sessionFile = (session as any).sessionManager?.getSessionFile?.() ?? agent.current_session_id;
         const lengthNoAction = lastStopReason === 'length' && !text && !delegatedThisRun;
-        if (lengthNoAction) {
-          // exhausted output without any actionable result even after nudge: don't route/pretend success, don't poison memory
-          const msg = '⚠️ El turno se cortó por límite de longitud sin completar acción ni respuesta (posible bucle de razonamiento). Tarea en espera para reintento; considera limpiar/reiniciar la sesión del agente si persiste.';
+        const phantomDelegationExhausted = !lengthNoAction && !delegatedThisRun && isPhantomDelegationNarration({
+          role: (agent as any).role,
+          profile: (agent as any).profile,
+          toolCallsTotal,
+          delegatedThisRun,
+          finalText: text,
+          alreadyNudged: false,
+        });
+        if (lengthNoAction || phantomDelegationExhausted) {
+          const reasonCode = lengthNoAction ? 'output_length_no_action' : 'phantom_delegation_exhausted';
+          // exhausted output or narrated delegation without calling any delegation tool even after nudge: don't pretend success, don't poison memory
+          const msg = lengthNoAction
+            ? '⚠️ El turno se cortó por límite de longitud sin completar acción ni respuesta (posible bucle de razonamiento). Tarea en espera para reintento; considera limpiar/reiniciar la sesión del agente si persiste.'
+            : '⚠️ El orquestador narró una delegación en texto plano sin ejecutar ninguna tool de delegación tras el nudge automático. Tarea en espera (HOLD) para reintento.';
           task.status = 'HOLD' as any;
           (task as any).response = msg;
-          (task as any).usage_json = buildUsageJson('output_length_no_action');
+          (task as any).usage_json = buildUsageJson(reasonCode);
           await this.taskQueueRepository.update(task);
           await this.saveChatEvent(workspaceId, agent.id, task, 'OUTBOUND', 'response', msg, groupId, { currentRequestEventId }).catch(() => {});
-          await notifyDelegatorOnFailure('output_length_no_action', msg);
-          recordRunUsage('output_length_no_action');
-          this.trace.error(runId, agent.id, workspaceId, task.id, 'output_length_exhausted_no_action', JSON.stringify({ stopReason: lastStopReason, delegatedThisRun, toolCallsTotal, nudged: retryNudged })).catch(() => {});
-          this.trace.close(runId, agent.id, workspaceId, task.id, 'output_length_no_action', lastStopReason || undefined, durationMs, false).catch(() => {});
-          agentEventEmitter.emit('agent:run:warning', { agentId: agent.id, workspaceId, taskId: task.id, runId, code: 'output_length_exhausted_no_action', message: 'Exhausted length with no action/response after retry', emittedAt: Date.now() });
-          agentEventEmitter.emit('agent:run:finished', { agentId: agent.id, workspaceId, taskId: task.id, runId, outcome: 'error', stopReason: lastStopReason, errorMessage: 'output_length_exhausted_no_action', willRetry: false, aborted: false, durationMs, emittedAt: Date.now() });
+          await notifyDelegatorOnFailure(reasonCode, msg);
+          recordRunUsage(reasonCode);
+          this.trace.error(runId, agent.id, workspaceId, task.id, lengthNoAction ? 'output_length_exhausted_no_action' : 'phantom_delegation_exhausted', JSON.stringify({ stopReason: lastStopReason, delegatedThisRun, toolCallsTotal, nudged: retryNudged })).catch(() => {});
+          this.trace.close(runId, agent.id, workspaceId, task.id, reasonCode, lastStopReason || undefined, durationMs, false).catch(() => {});
+          agentEventEmitter.emit('agent:run:warning', { agentId: agent.id, workspaceId, taskId: task.id, runId, code: reasonCode, message: lengthNoAction ? 'Exhausted length with no action/response after retry' : 'Orchestrator narrated delegation without tool calls after nudge', emittedAt: Date.now() });
+          agentEventEmitter.emit('agent:run:finished', { agentId: agent.id, workspaceId, taskId: task.id, runId, outcome: 'error', stopReason: lastStopReason, errorMessage: reasonCode, willRetry: false, aborted: false, durationMs, emittedAt: Date.now() });
           agent.current_session_id = sessionFile ? String(sessionFile) : agent.current_session_id;
           return;
         }

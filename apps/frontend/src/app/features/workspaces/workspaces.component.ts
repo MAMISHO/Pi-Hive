@@ -42,6 +42,9 @@ import { SystemPromptsService, ISystemPrompt } from '../../core/services/system-
           </div>
           <div class="actions">
             <button pButton [label]="w.is_active ? 'Ir al workspace' : 'Abrir'" class="p-button-sm" (click)="openWorkspace(w)"></button>
+            <button pButton icon="pi pi-download" label="Exportar" class="p-button-sm p-button-outlined" (click)="exportBlueprint(w)" title="Descargar blueprint JSON del enjambre"></button>
+            <button pButton icon="pi pi-upload" label="Importar" class="p-button-sm p-button-outlined" (click)="blueprintFileInput.click()" title="Importar blueprint JSON del enjambre"></button>
+            <input #blueprintFileInput type="file" accept=".json,application/json" style="display:none" (change)="onBlueprintFileSelected(w, $event)" />
             <button pButton label="Editar" class="p-button-sm p-button-outlined" (click)="openEdit(w)"></button>
             <button pButton label="Eliminar" class="p-button-sm p-button-danger p-button-outlined" (click)="deleteWorkspace(w)"></button>
           </div>
@@ -519,5 +522,47 @@ export class WorkspacesComponent implements OnInit {
         if(this.useCustomChiefPrompt && this.customChiefPrompt.trim()) this.ws.update(ws.id,{custom_chief_prompt:this.customChiefPrompt}).subscribe({next:finish,error:finish}); else finish();
       }, error:(e)=>{ this.error=e?.error?.message||'Error creando workspace'; this.saving=false; }
     });
+  }
+
+  exportBlueprint(w: IWorkspace){
+    this.ws.exportBlueprint(w.id).subscribe({
+      next:(blueprint: any)=>{
+        if (blueprint?.ok === false) { this.error = blueprint.error || 'Error exportando blueprint'; return; }
+        const blob = new Blob([JSON.stringify(blueprint, null, 2) + '\n'], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        const slug = (w.name || w.id).toLowerCase().replace(/[^a-z0-9-_]+/g, '-');
+        a.href = url;
+        a.download = `${slug}.swarm.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+      },
+      error:(e)=>{ this.error = e?.error?.message || 'Error exportando blueprint'; }
+    });
+  }
+
+  onBlueprintFileSelected(w: IWorkspace, event: Event){
+    const input = event.target as HTMLInputElement;
+    const file = input?.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const payload = JSON.parse(String(reader.result || '{}'));
+        this.ws.importBlueprint(w.id, payload).subscribe({
+          next:(res: any)=>{
+            if (res?.ok === false) { this.error = res.error || 'Error importando blueprint'; return; }
+            this.load();
+            this.ws.refreshActive();
+          },
+          error:(e)=>{ this.error = e?.error?.message || 'Error importando blueprint'; }
+        });
+      } catch {
+        this.error = 'Archivo JSON inválido';
+      } finally {
+        input.value = '';
+      }
+    };
+    reader.readAsText(file);
   }
 }

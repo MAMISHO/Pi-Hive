@@ -113,6 +113,7 @@ export class PromptBuilderService {
       stageDir && stageDir !== wsPath ? `- Directorio sandbox compartido (STAGE_DIR): ${stageDir}. Todas las etapas y agentes operan en este mismo directorio canónico.` : '',
       `- Actúa siempre como "${agent.nickname}" con concisión máxima y deltas de evidencia.`,
       contextMode !== 'minimal' ? `- Coordina vía \`delegate_task\` usando nickname EXACTO de [EQUIPO].` : `- Ejecuta tu encargo con auto-validación y entrega tu resultado/bloqueo al remitente.`,
+      contextMode !== 'minimal' ? `- PROHIBIDO usar tools nativas de subagente del harness (\`agent\`, \`task\`); usa siempre \`delegate_task\` o \`spawn_ephemeral_worker\`.` : '',
     ].filter(Boolean).join('\n');
 
     let roleBlock = '';

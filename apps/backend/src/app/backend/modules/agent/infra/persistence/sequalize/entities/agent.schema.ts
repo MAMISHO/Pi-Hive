@@ -79,6 +79,12 @@ export class AgentEntity extends Model<IAgent> {
   @Column({ type: DataType.BOOLEAN, allowNull: true, defaultValue: null })
   memory_enabled: boolean | null;
 
+  @Column({ type: DataType.BOOLEAN, allowNull: false, defaultValue: false })
+  allow_inline_code: boolean;
+
+  @Column({ type: DataType.BOOLEAN, allowNull: false, defaultValue: false })
+  allow_acp_native_tools: boolean;
+
   @Column({ type: DataType.DATE, allowNull: true })
   archived_at: Date | null;
 

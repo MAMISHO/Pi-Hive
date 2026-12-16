@@ -30,6 +30,8 @@ export class AgentMapper {
       session_policy: (json as any).session_policy ?? 'reuse_in_chain',
       thinkingLevel: (json as any).thinking_level ?? (json as any).thinkingLevel ?? 'low',
       memory_enabled: Object.prototype.hasOwnProperty.call(json as any, 'memory_enabled') ? ((json as any).memory_enabled ?? null) : null,
+      allow_inline_code: (json as any).allow_inline_code === true || (json as any).allow_inline_code === 1 || (json as any).allow_inline_code === '1',
+      allow_acp_native_tools: (json as any).allow_acp_native_tools === true || (json as any).allow_acp_native_tools === 1 || (json as any).allow_acp_native_tools === '1',
       archived_at: (json as any).archived_at ?? null,
       usage_reset_at: (json as any).usage_reset_at ?? null,
     };
@@ -60,6 +62,8 @@ export class AgentMapper {
       session_policy: agent.session_policy ?? 'reuse_in_chain',
       thinking_level: (agent as any).thinkingLevel || 'low',
       memory_enabled: Object.prototype.hasOwnProperty.call(agent as any, 'memory_enabled') ? ((agent as any).memory_enabled ?? null) : undefined,
+      allow_inline_code: (agent as any).allow_inline_code === true,
+      allow_acp_native_tools: (agent as any).allow_acp_native_tools === true,
       archived_at: (agent as any).archived_at ?? null,
       usage_reset_at: (agent as any).usage_reset_at ?? null,
     } as any;

@@ -9,6 +9,7 @@ import { NexoPalaceMemoryService } from '../../../../memory-mcp/nexo-palace-memo
 import { AgentChatEventEntity } from '../../../../chat-transcript/infra/persistence/sequalize/entities/agent-chat-event.schema.js';
 import { deleteSelfReferencedSafely } from '../../../../../core/infra/database/sequalize/fk-safe-delete.js';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 
 function normalizeModels(raw: any): Array<{ provider: string; models: string[] }> {
@@ -39,7 +40,7 @@ async function getPiModels(agentDir?: string, forceRefresh = false): Promise<Arr
   try {
     const pi = await import('@earendil-works/pi-coding-agent') as any;
     const cwd = process.cwd();
-    const dir = agentDir ? path.resolve(agentDir) : path.resolve(cwd);
+    const dir = agentDir ? path.resolve(agentDir) : (typeof pi.getAgentDir === 'function' ? pi.getAgentDir() : path.join(os.homedir(), '.pi', 'agent'));
 
     // Prefer full service/runtime creation so packages/extensions (e.g. antigravity-acp, cmd-acp) register providers/models
     if (typeof pi.createAgentSessionServices === 'function') {
@@ -110,7 +111,7 @@ async function getPiModelCapabilities(agentDir: string | undefined, provider: st
   try {
     const pi = await import('@earendil-works/pi-coding-agent') as any;
     const cwd = process.cwd();
-    const dir = agentDir ? path.resolve(agentDir) : path.resolve(cwd);
+    const dir = agentDir ? path.resolve(agentDir) : (typeof pi.getAgentDir === 'function' ? pi.getAgentDir() : path.join(os.homedir(), '.pi', 'agent'));
     let rt: any = null;
     if (typeof pi.createAgentSessionServices === 'function') {
       const SettingsManager = pi.SettingsManager;
@@ -234,6 +235,8 @@ export class AgentController {
     } else {
       (agentData as any).memory_enabled = (agentData as any).memory_enabled === true;
     }
+    (agentData as any).allow_inline_code = (agentData as any).allow_inline_code === true;
+    (agentData as any).allow_acp_native_tools = (agentData as any).allow_acp_native_tools === true;
     const created = await this.agentRepository.add(agentData);
     return this.decorate(created);
   }
@@ -412,6 +415,16 @@ export class AgentController {
     } else {
       (merged as any).memory_enabled =
         definedIncoming.memory_enabled == null ? null : definedIncoming.memory_enabled === true;
+    }
+    if (!Object.prototype.hasOwnProperty.call(definedIncoming, 'allow_inline_code')) {
+      (merged as any).allow_inline_code = (existing as any)?.allow_inline_code === true;
+    } else {
+      (merged as any).allow_inline_code = definedIncoming.allow_inline_code === true;
+    }
+    if (!Object.prototype.hasOwnProperty.call(definedIncoming, 'allow_acp_native_tools')) {
+      (merged as any).allow_acp_native_tools = (existing as any)?.allow_acp_native_tools === true;
+    } else {
+      (merged as any).allow_acp_native_tools = definedIncoming.allow_acp_native_tools === true;
     }
 
     await this.agentRepository.update(merged);

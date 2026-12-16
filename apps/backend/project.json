@@ -21,7 +21,8 @@
     "serve": {
       "executor": "@nx/js:node",
       "options": {
-        "buildTarget": "backend:build"
+        "buildTarget": "backend:build",
+        "port": 9230
       }
     },
     "test": {

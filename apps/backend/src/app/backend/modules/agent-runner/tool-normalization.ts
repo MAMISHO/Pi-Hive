@@ -67,3 +67,27 @@ export function shouldEnforceAcpIsolation(
   if (agent?.is_ephemeral) return false;
   return agent?.role === 'CHIEF' || !hasShellOrWriteTool(sessionTools);
 }
+
+/**
+ * Blocks native ACP CLI subagent tools (`agent`, `task`) when the session
+ * already exposes Pi-Hive's `delegate_task` or `spawn_ephemeral_worker` tools.
+ */
+export function validateNativeSubagentToolCall(
+  toolName: string,
+  sessionTools?: readonly string[] | null,
+): { allowed: boolean; reason?: string } {
+  const normalizedName = String(toolName || '').trim().toLowerCase();
+  if (normalizedName !== 'agent' && normalizedName !== 'task') {
+    return { allowed: true };
+  }
+  const hasPiHiveDelegation =
+    Array.isArray(sessionTools) &&
+    (sessionTools.includes('delegate_task') || sessionTools.includes('spawn_ephemeral_worker'));
+  if (!hasPiHiveDelegation) {
+    return { allowed: true };
+  }
+  return {
+    allowed: false,
+    reason: `Native subagent tool "${toolName}" is blocked when Pi-Hive delegation is available. Use "delegate_task" (for roster agents) or "spawn_ephemeral_worker" (for ephemeral Pi-Hive workers) instead.`,
+  };
+}

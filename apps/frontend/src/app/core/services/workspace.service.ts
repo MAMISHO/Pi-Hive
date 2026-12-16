@@ -33,5 +33,7 @@ export class WorkspaceService {
   resetSession(id: string) { return this.http.post(`${BASE_URL}/workspaces/${id}/session/reset`, {}); }
   stopAll(id: string) { return this.http.post(`${BASE_URL}/workspaces/${id}/stop-all`, {}); }
   clearAllSessions(id: string) { return this.http.post(`${BASE_URL}/workspaces/${id}/sessions/clear-all`, {}); }
+  exportBlueprint(id: string): Observable<any> { return this.http.get<any>(`${BASE_URL}/workspaces/${id}/blueprint`); }
+  importBlueprint(id: string, payload: any): Observable<any> { return this.http.post<any>(`${BASE_URL}/workspaces/${id}/blueprint/import`, payload); }
   browseDirs(path?: string) { const params = path ? `?path=${encodeURIComponent(path)}` : ''; return this.http.get<any>(`${BASE_URL}/workspaces/browse/dirs${params}`); }
 }

@@ -18,7 +18,9 @@
     "test:backend": "nx test backend",
     "test:frontend": "nx test frontend",
     "test:cov": "nx run-many -t test --coverage",
-    "test:e2e": "nx e2e backend-e2e"
+    "test:e2e": "nx e2e backend-e2e",
+    "swarm:export": "node tools/swarm-blueprint.mjs export",
+    "swarm:import": "node tools/swarm-blueprint.mjs import"
   },
   "dependencies": {
     "@angular/animations": "^20.1.8",

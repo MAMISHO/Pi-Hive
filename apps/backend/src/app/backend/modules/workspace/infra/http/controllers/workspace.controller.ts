@@ -161,6 +161,122 @@ export class WorkspaceController {
     return { ok: true, reset };
   }
 
+  @Get(':id/blueprint')
+  async exportBlueprint(@Param('id') id: string): Promise<any> {
+    const ws = await this.workspaceRepository.get(id);
+    if (!ws) return { ok: false, error: 'Workspace not found' };
+    const rows = await AgentEntity.findAll({
+      where: { workspace_id: id, is_ephemeral: false, archived_at: null } as any,
+    });
+    const parseJsonMaybe = (v: any) => {
+      if (v === null || v === undefined || v === '') return null;
+      if (typeof v !== 'string') return v;
+      try { return JSON.parse(v); } catch { return null; }
+    };
+    const sorted = [...rows].sort((a: any, b: any) =>
+      (a.get('role') === 'CHIEF' ? 0 : 1) - (b.get('role') === 'CHIEF' ? 0 : 1) ||
+      String(a.get('id')).localeCompare(String(b.get('id'))),
+    );
+    return {
+      schemaVersion: 1,
+      workspace: {
+        id: ws.id,
+        name: ws.name,
+        path: ws.path,
+        active_system_prompt_id: ws.active_system_prompt_id ?? null,
+        hitl_enabled: Boolean(ws.hitl_enabled),
+        memory_enabled: ws.memory_enabled ?? null,
+        sandbox_mode: ws.sandbox_mode ?? 'off',
+        allowed_paths: parseJsonMaybe(ws.allowed_paths),
+        token_limit_enabled: Boolean((ws as any).token_limit_enabled),
+        max_tokens_per_task: (ws as any).max_tokens_per_task ?? null,
+        turn_idle_seconds: (ws as any).turn_idle_seconds ?? null,
+        turn_max_seconds: (ws as any).turn_max_seconds ?? null,
+        role_bindings: parseJsonMaybe(ws.role_bindings),
+        topology_policy: parseJsonMaybe(ws.topology_policy),
+        workspace_prompt: ws.workspace_prompt ?? null,
+        custom_chief_prompt: ws.custom_chief_prompt ?? null,
+      },
+      agents: sorted.map((r: any) => ({
+        id: r.get('id'),
+        name: r.get('name'),
+        nickname: r.get('nickname') ?? null,
+        role: r.get('role'),
+        color: r.get('color') ?? null,
+        coordination_profile: r.get('coordination_profile') ?? 'STANDARD',
+        context_mode: r.get('context_mode') ?? 'full',
+        thinking_level: r.get('thinking_level') ?? 'low',
+        session_policy: r.get('session_policy') ?? 'reuse_in_chain',
+        inject_context: r.get('inject_context') !== false && r.get('inject_context') !== 0,
+        memory_enabled: r.get('memory_enabled') ?? null,
+        allow_inline_code: Boolean(r.get('allow_inline_code')),
+        allow_acp_native_tools: Boolean(r.get('allow_acp_native_tools')),
+        allowed_tools: parseJsonMaybe(r.get('allowed_tools')),
+        additional_instruction: r.get('additional_instruction') ?? null,
+      })),
+    };
+  }
+
+  @Post(':id/blueprint/import')
+  async importBlueprint(@Param('id') id: string, @Body() body: any): Promise<any> {
+    if (!body || !Array.isArray(body.agents)) {
+      return { ok: false, error: 'Invalid blueprint JSON: missing agents array' };
+    }
+    const existingWs = await this.workspaceRepository.get(id);
+    if (!existingWs) return { ok: false, error: 'Workspace not found' };
+
+    const ws = body.workspace || {};
+    await this.workspaceRepository.update({
+      ...existingWs,
+      id,
+      name: ws.name ?? existingWs.name,
+      path: ws.path ?? existingWs.path,
+      active_system_prompt_id: ws.active_system_prompt_id !== undefined ? ws.active_system_prompt_id : existingWs.active_system_prompt_id,
+      hitl_enabled: ws.hitl_enabled !== undefined ? Boolean(ws.hitl_enabled) : existingWs.hitl_enabled,
+      memory_enabled: ws.memory_enabled !== undefined ? ws.memory_enabled : existingWs.memory_enabled,
+      sandbox_mode: ws.sandbox_mode ?? existingWs.sandbox_mode,
+      allowed_paths: ws.allowed_paths !== undefined ? (Array.isArray(ws.allowed_paths) ? JSON.stringify(ws.allowed_paths) : ws.allowed_paths) : existingWs.allowed_paths,
+      role_bindings: ws.role_bindings !== undefined ? (typeof ws.role_bindings === 'object' && ws.role_bindings !== null ? JSON.stringify(ws.role_bindings) : ws.role_bindings) : existingWs.role_bindings,
+      topology_policy: ws.topology_policy !== undefined ? (typeof ws.topology_policy === 'object' && ws.topology_policy !== null ? JSON.stringify(ws.topology_policy) : ws.topology_policy) : existingWs.topology_policy,
+      workspace_prompt: ws.workspace_prompt !== undefined ? ws.workspace_prompt : existingWs.workspace_prompt,
+      custom_chief_prompt: ws.custom_chief_prompt !== undefined ? ws.custom_chief_prompt : existingWs.custom_chief_prompt,
+    } as any);
+
+    let updated = 0;
+    let inserted = 0;
+    for (const a of body.agents) {
+      if (!a?.id || !a?.name || !a?.role) continue;
+      const existing = await AgentEntity.findByPk(a.id);
+      const payload: any = {
+        name: a.name,
+        nickname: a.nickname ?? null,
+        role: a.role,
+        workspace_id: id,
+        color: a.color ?? null,
+        coordination_profile: a.coordination_profile ?? 'STANDARD',
+        context_mode: a.context_mode ?? 'full',
+        thinking_level: a.thinking_level ?? 'low',
+        session_policy: a.session_policy ?? 'reuse_in_chain',
+        inject_context: a.inject_context !== false,
+        memory_enabled: a.memory_enabled ?? null,
+        allow_inline_code: Boolean(a.allow_inline_code),
+        allow_acp_native_tools: Boolean(a.allow_acp_native_tools),
+        allowed_tools: a.allowed_tools ? (typeof a.allowed_tools === 'string' ? a.allowed_tools : JSON.stringify(a.allowed_tools)) : null,
+        additional_instruction: a.additional_instruction ?? null,
+        is_ephemeral: false,
+        archived_at: null,
+      };
+      if (existing) {
+        await existing.update(payload);
+        updated++;
+      } else {
+        await AgentEntity.create({ id: a.id, status: 'IDLE', ...payload });
+        inserted++;
+      }
+    }
+    return { ok: true, workspaceId: id, updated, inserted };
+  }
+
   @Delete(':id')
   async remove(@Param('id') id: string): Promise<{ ok: boolean }> {
     await deleteSelfReferencedSafely(TaskQueueEntity, 'parent_task_id', { workspace_id: id }).catch(() => {});

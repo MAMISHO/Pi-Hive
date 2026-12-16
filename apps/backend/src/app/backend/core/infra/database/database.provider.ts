@@ -83,6 +83,9 @@ export const databaseProviders = [
         try {
           await sequelize.query('ALTER TABLE workspaces ADD COLUMN turn_max_seconds INTEGER DEFAULT 600;');
         } catch {}
+        try {
+          await sequelize.query('ALTER TABLE agents ADD COLUMN allow_acp_native_tools BOOLEAN NOT NULL DEFAULT 0;');
+        } catch {}
       } catch (error) {
         console.error('Unable to connect to the database:', error);
       }

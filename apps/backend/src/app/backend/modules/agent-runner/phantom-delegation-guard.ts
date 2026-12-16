@@ -8,7 +8,7 @@ export interface PhantomDelegationParams {
 }
 
 const DELEGATION_NARRATION_RE =
-  /\b(delegad[oa]|delego|reintento|lanzad[oa]|lanzo|procedo a delegar)\b/i;
+  /\b(delegad[oa]|delegaci[oó]n|delego|reintento|lanzad[oa]|lanzo|procedo a delegar)\b/i;
 
 const ACTION_NARRATION_RE =
   /\b(voy a (?:iniciar|ejecutar|consultar|revisar|leer|verificar|buscar|editar|correr|lanzar)|primero (?:necesito (?:verificar|revisar|consultar)|consulto|reviso|ejecuto|leo|verifico)|procedo a (?:iniciar|ejecutar|consultar|revisar|delegar)|i will (?:start|run|check|execute|read|verify|inspect)|first i need to (?:check|verify|inspect)|let me (?:check|run|read|verify|inspect))\b/i;

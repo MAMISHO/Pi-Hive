@@ -187,7 +187,7 @@ export class NexoPalaceMemoryService {
    * memory server is connected only when this agent's effective preference is on; unrelated
    * Pi MCP servers retain their existing configuration and behavior.
    */
-  async resourceLoaderOptions(memoryEnabled: boolean) {
+  async resourceLoaderOptions(memoryEnabled: boolean, options?: { disableCodemode?: boolean }) {
     const agentDir = await this.settings.resolvePiAgentDir();
     const loadMcpConfig = await this.getPiMcpConfigLoader();
     // Pi owns MCP configuration and connections. Filter only its optional memory server by
@@ -214,6 +214,11 @@ export class NexoPalaceMemoryService {
         };
       },
     });
-    return { extensionFactories: [createCodemodeExtension(), createToolSearchExtension(), extension] };
+    const extensionFactories = [
+      ...(options?.disableCodemode ? [] : [createCodemodeExtension()]),
+      createToolSearchExtension(),
+      extension,
+    ];
+    return { extensionFactories };
   }
 }

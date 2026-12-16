@@ -64,6 +64,16 @@ import { IAgent } from '../../core/models/agent.model';
           <label class="check-label"><input type="checkbox" [(ngModel)]="injectContext" /> Inyectar contexto del sistema y del equipo</label>
           <div class="hint">Si se desactiva, el agente será independiente (sin system prompt, roster ni indicaciones agregadas) para tareas ligeras/transversales.</div>
         </div>
+        <div class="field check-field full">
+          <label class="check-label"><input type="checkbox" [(ngModel)]="allowInlineCode" /> Permitir ejecución de código inline (<code>codemode</code> / <code>python -c</code> / <code>node -e</code>)</label>
+          <div class="hint">Si se desactiva (por defecto), el agente no podrá ejecutar código inline arbitrario y deberá usar las herramientas o scripts permitidos.</div>
+        </div>
+        @if (isAcpProviderSelected) {
+          <div class="field check-field full">
+            <label class="check-label"><input type="checkbox" [(ngModel)]="allowAcpNativeTools" /> Permitir herramientas nativas del proveedor ACP</label>
+            <div class="hint">Si se desactiva (por defecto), el agente no podrá usar las herramientas nativas internas del proveedor ACP y solo operará con las herramientas del entorno y MCP configuradas.</div>
+          </div>
+        }
         @if (showMemoryControl) {
           <div class="field check-field full mem-field">
             <label class="check-label"><input type="checkbox" [(ngModel)]="memoryEnabled" (ngModelChange)="memoryTouched=true" /> Memoria externa del agente (Nexo-Palace)</label>
@@ -132,6 +142,8 @@ export class CreateAgentModalComponent implements OnInit {
       this.coordinationProfile = (a as any).coordination_profile || (a.role as any) || 'STANDARD';
       this.contextMode = (a as any).context_mode || ((a as any).inject_context === false ? 'isolated' : 'full');
       this.injectContext = (a as any).inject_context !== false;
+      this.allowInlineCode = (a as any).allow_inline_code === true;
+      this.allowAcpNativeTools = (a as any).allow_acp_native_tools === true;
       this.memoryEnabled = (a as any).memory_enabled === true || (a as any).memoryPreference === true;
       this.thinkingLevel = (a as any).thinkingLevel || (a.task_state as any)?.thinkingLevel || 'low';
       if (this.selectedProvider && this.selectedModelId) this.loadThinkingLevels(false);
@@ -146,7 +158,7 @@ export class CreateAgentModalComponent implements OnInit {
     this.nickname = ''; this.role = 'WORKER';
     this.selectedProvider = ''; this.selectedModelId = '';
     this.color = this.randColor();
-    this.instruction = ''; this.injectContext = true;
+    this.instruction = ''; this.injectContext = true; this.allowInlineCode = false; this.allowAcpNativeTools = false;
     this.memoryTouched = false;
     this.syncMemoryDefaultFromWorkspace();
     this.thinkingLevel = 'low'; this.availableEfforts = [];
@@ -167,7 +179,7 @@ export class CreateAgentModalComponent implements OnInit {
   contextMode: string = 'full';
   modelProviders: ModelProvider[] = []; selectedProvider = ''; selectedModelId = '';
   availableEfforts: string[] = []; thinkingLevel: any = 'low';
-  color = this.randColor(); instruction = ''; injectContext = true; error = ''; activeWs: IWorkspace | null = null; memoryEnabled = false; private memoryTouched = false;
+  color = this.randColor(); instruction = ''; injectContext = true; allowInlineCode = false; allowAcpNativeTools = false; error = ''; activeWs: IWorkspace | null = null; memoryEnabled = false; private memoryTouched = false;
 
   constructor(private agentService: AgentService, private ws: WorkspaceService) {}
 
@@ -191,6 +203,10 @@ export class CreateAgentModalComponent implements OnInit {
     });
   }
   currentModels(): string[] { return (this.modelProviders.find(p=>p.provider===this.selectedProvider)?.models) || []; }
+  get isAcpProviderSelected(): boolean {
+    const provider = String(this.selectedProvider || '').trim().toLowerCase();
+    return /(?:^|[-_])acp(?:$|[-_])/.test(provider);
+  }
   effortLabel(lvl: string){ return effortShort(lvl as any) || lvl; }
   effortFullName(lvl: string){ return effortFull(lvl as any); }
   private loadThinkingLevels(pickDefault = false): void {
@@ -251,6 +267,8 @@ export class CreateAgentModalComponent implements OnInit {
         task_state: { ...(this._agent.task_state || {}), model: `${this.selectedProvider}/${this.selectedModelId}`, thinkingLevel: this.availableEfforts.length ? this.thinkingLevel : 'off' },
         color: this.color, additional_instruction: this.instruction || null, inject_context: this.contextMode !== 'isolated', thinkingLevel: this.availableEfforts.length ? this.thinkingLevel : 'off',
         memory_enabled: !!this.memoryEnabled,
+        allow_inline_code: !!this.allowInlineCode,
+        allow_acp_native_tools: !!this.allowAcpNativeTools,
       };
       this.agentService.update(this._agent.id, patch).subscribe({
         next: (saved) => { this.updated.emit(saved || patch); this.agentService.notifyAgentsChanged(); this.onHide(); },
@@ -266,6 +284,8 @@ export class CreateAgentModalComponent implements OnInit {
       current_session_id: null, task_state: { model: `${this.selectedProvider}/${this.selectedModelId}`, thinkingLevel: this.availableEfforts.length ? this.thinkingLevel : 'off' },
       workspace_id: this.activeWs!.id, color: this.color, additional_instruction: this.instruction || null, inject_context: this.contextMode !== 'isolated', thinkingLevel: this.availableEfforts.length ? this.thinkingLevel : 'off',
       memory_enabled: !!this.memoryEnabled,
+      allow_inline_code: !!this.allowInlineCode,
+      allow_acp_native_tools: !!this.allowAcpNativeTools,
     };
     this.agentService.create(agent).subscribe({
       next: (created) => { this.created.emit(created); this.agentService.notifyAgentsChanged(); this.onHide(); },
